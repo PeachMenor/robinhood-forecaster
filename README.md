@@ -55,17 +55,31 @@ A second MCP server, `forecaster/knowledge/` (`python -m forecaster.knowledge.se
 
 #### The eval loop and the evidence loop
 
-`python -m forecaster.cli eval` is the **eval loop**. For about 60 stocks and ETFs and every week of up
-to 10 years, it computes the technical signals with data up to that day only, plans a long trade with
-the live entry, target and stop rules, and walks it forward. It searches signal weights, target
-distance and stop rule on the first 70% of history, calibrates the score into a win probability,
-and tests on the last 30%. A horizon passes only if the trades it rates at the bar (70%, or the
-average trade's win rate plus 3 points if higher) win that often out of sample, make money, and
-beat taking every trade. If a horizon fails, it adds more stocks, then more years, and tries again.
+`python -m forecaster.cli eval` is the **eval loop**. For about 60 stocks and ETFs and every week of
+10 years or more, it computes the technical signals with data up to that day only (trend, momentum,
+RSI, room to resistance, relative strength, market regime, the stock's volatility against its own
+norm, and whether VIX is rising), plans a long trade with the live entry, target and stop rules, and
+walks it forward. It searches signal weights, target distance and stop rule (20% fixed, below
+support, or sized to the stock's volatility), and calibrates the score into a win probability.
+
+It is tested **walk-forward**: the second half of history is cut into four periods, and each is
+judged by a model trained only on the years before it, so the test runs from the end of the 2022
+bear market through the 2025 volatility spike (the 2020 crash is in the training years). A horizon passes only if the trades it rates at the
+bar (70%, or the average trade's win rate plus 3 points if higher) win that often, make money, beat
+taking every trade, and still hold up in the latest period (no drift). If a horizon fails, it adds
+more stocks, then more years, and tries again.
+
+**Changing markets.** Every past trade is tagged with the market state it was taken in: SPY above or
+below its 200-day average, and VIX under or over 20. The model gets a separate calibration and trade
+bar for each state, pulled toward the overall curve where history is thin, so a 75% in a volatile
+downtrend is what volatile downtrends delivered. A state where the walk-forward trades lost money
+(`blocked`), where they won no more often than every trade in that state (`no_edge`: the market
+did the work, not the model), or that has fewer than 15 trades over 8 different weeks at the bar
+(`untested`) produces watch items only.
 Results go to `private/memory/model_params.json` and `eval_report.md`.
 
 `evidence_loop` (or `python -m forecaster.cli dossier NVDA short`) is the **evidence loop** for one
-ticker. It starts from the calibrated technical probability, gathers the regime, sector, earnings,
+ticker. It starts from the calibrated technical probability for today's market state, gathers the regime, sector, earnings,
 fundamentals, analysts, insiders, 13F moves and news, and nudges the probability by each (small,
 bounded nudges that the feedback loop resizes as calls resolve). It keeps going until the call is
 a trade, a watch item or a pass; when only web-search news is missing it hands the agent the

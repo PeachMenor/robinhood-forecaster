@@ -118,15 +118,20 @@ def evidence_loop(symbol: str, horizon: str) -> dict:
 
 @tool(READ)
 def model_status() -> dict:
-    """Results of the last eval loop: for each horizon whether 70%+ calls held up out of sample,
-    the trade bar, the win rates and the signal weights. Run `python -m forecaster.cli eval` to refresh."""
+    """Results of the last eval loop: for each horizon whether 70%+ calls held up in the
+    walk-forward test, the trade bar, win rates per test period (drift) and per market state
+    (uptrend/downtrend x calm/volatile; only 'ok' states can produce trades), and the weights. Run `python -m forecaster.cli eval` to refresh."""
     params = backtest.load_params()
     if not params:
         raise ValueError("No eval results yet: run  python -m forecaster.cli eval")
     return {"created": params["created"], "stop_pct": params["stop_pct"],
             "horizons": {h: {k: r[k] for k in ("met", "trade_threshold", "stage", "weights", "target_scale",
-                                                "stop_mode", "base_win_rate", "test_high_confidence", "test_buckets")
-                             if k in r} for h, r in params["horizons"].items()}}
+                                                "stop_mode", "base_win_rate", "test_high_confidence", "test_buckets",
+                                                "folds", "drift", "state_test")
+                             if k in r} | {"market_states": {n: {k: x[k] for k in ("trade_threshold", "status",
+                                                                                     "out_of_sample")}
+                                                 for n, x in (r.get("states") or {}).items()}}
+                       for h, r in params["horizons"].items()}}
 
 
 @tool(READ)

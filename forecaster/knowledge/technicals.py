@@ -10,6 +10,13 @@ Signals are scores from -1 (bearish) to +1 (bullish):
   room         room to the nearest resistance against distance to the nearest support (in ATRs)
   rel_strength 3-month return against SPY
   regime       SPY trend and VIX level (the whole market's mood)
+  vol_regime   the stock's 20-day volatility against its own 1-year median (calmer than usual = +)
+  vix_trend    VIX against its 20-day average (fear rising = -)
+
+Every sample also gets a market state, so the eval loop can check the model in each kind
+of market and calibrate for the one we are in now:
+  uptrend / downtrend   SPY above or below its 200-day average
+  calm / volatile       VIX under or at least 20
 """
 from __future__ import annotations
 
@@ -21,7 +28,10 @@ import pandas as pd
 
 from ..yfinance_mcp import data
 
-SIGNALS = ["trend", "momentum", "rsi", "room", "rel_strength", "regime"]
+SIGNALS = ["trend", "momentum", "rsi", "room", "rel_strength", "regime", "vol_regime", "vix_trend"]
+STATES = ["uptrend_calm", "uptrend_volatile", "downtrend_calm", "downtrend_volatile"]
+VIX_VOLATILE = 20.0
+ATR_STOP_MULT = 2.0       # "atr" stop: 2 x the typical move for the horizon (never wider than stop_pct)
 HORIZON_BARS = {"short": 10, "medium": 60, "long": 130}   # trading days held
 PIVOT_WINDOW = 5          # a swing high/low is the extreme of 5 bars on each side
 LEVEL_LOOKBACK = 250      # swing levels from the last year
@@ -72,6 +82,9 @@ def indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["ret63"] = c / c.shift(63) - 1
     out["high52"] = df["High"].rolling(252, min_periods=60).max()
     out["low52"] = df["Low"].rolling(252, min_periods=60).min()
+    lr = np.log(c).diff()
+    out["vol20"] = lr.rolling(20).std() * math.sqrt(252)
+    out["vol_ratio"] = out["vol20"] / out["vol20"].rolling(252, min_periods=60).median()
     return out
 
 
@@ -160,18 +173,36 @@ def signal_frame(df: pd.DataFrame, spy: pd.DataFrame | None = None, vix: pd.Seri
         v = vix.reindex(df.index).ffill() if vix is not None else pd.Series(20.0, index=df.index)
         vix_score = np.select([v < 16, v < 20, v < 25, v < 30], [1.0, 0.5, 0.0, -0.5], default=-1.0)
         sig["regime"] = (spy_trend + vix_score) / 2
+        sig["vix_trend"] = -np.tanh((v / v.rolling(20).mean() - 1).fillna(0) / 0.15)
     else:
         sig["rel_strength"] = 0.0
         sig["regime"] = 0.0
-    for col in ["close", "atr14", "rsi14", "sma50", "sma200", "macd_hist", "ret63", "high52", "low52"]:
+        sig["vix_trend"] = 0.0
+    vr = ind["vol_ratio"]
+    sig["vol_regime"] = -np.tanh(np.log(vr.where(vr > 0)).fillna(0) / 0.5)    # flat price: no volatility read
+    for col in ["close", "atr14", "rsi14", "sma50", "sma200", "macd_hist", "ret63", "high52", "low52",
+                "vol20", "vol_ratio"]:
         sig[col] = ind[col]
     return sig
 
 
+def market_states(index: pd.DatetimeIndex, spy: pd.DataFrame | None, vix: pd.Series | None) -> np.ndarray:
+    """The market state on each date, from data up to that date: SPY above or below its
+    200-day average, and VIX under or at least VIX_VOLATILE."""
+    if spy is not None:
+        sc = spy["Close"]
+        up = (sc > sc.rolling(200).mean()).reindex(index).ffill().fillna(False).to_numpy(dtype=bool)
+    else:
+        up = np.ones(len(index), dtype=bool)
+    v = vix.reindex(index).ffill().fillna(18.0).to_numpy() if vix is not None else np.full(len(index), 18.0)
+    return np.char.add(np.where(up, "uptrend_", "downtrend_"), np.where(v >= VIX_VOLATILE, "volatile", "calm"))
+
+
 def net_score(row, weights: dict[str, float]) -> float:
-    """Weighted mean of the signals, -1..1. Weights may be negative (a signal that works in reverse)."""
+    """Weighted mean of the signals, -1..1. Weights may be negative (a signal that works in reverse).
+    Signals a weight set does not mention (older saved models) count as zero."""
     total = sum(abs(w) for w in weights.values()) or 1.0
-    return float(sum(w * float(row[k]) for k, w in weights.items())) / total
+    return float(sum(w * float(row[k]) for k, w in weights.items() if k in row)) / total
 
 
 # ---- trade levels -----------------------------------------------------------
@@ -186,7 +217,9 @@ def trade_levels(entry: float, atr_v: float, direction: str, horizon: str, stop_
     move for the horizon (ATR x sqrt(days)).
     Stop: stop_mode "fixed" puts it stop_pct from entry (the profile's rule). "support" puts
     it just beyond the nearest support (resistance) when that is closer, which loses less per
-    stop but gets stopped out by noise more often. Never wider than stop_pct.
+    stop but gets stopped out by noise more often. "atr" sizes it to the stock's volatility:
+    ATR_STOP_MULT x the typical move for the horizon, so a calm stock gets a tighter stop and
+    a wild one keeps the full stop_pct. Never wider than stop_pct.
     """
     days = HORIZON_BARS[horizon]
     reach = atr_v * math.sqrt(days) * target_scale
@@ -208,6 +241,10 @@ def trade_levels(entry: float, atr_v: float, direction: str, horizon: str, stop_
         level_stop = guards[0] - sign * 0.5 * atr_v
         if (up and level_stop > widest) or (not up and level_stop < widest):
             stop, stop_basis = level_stop, ("below support" if up else "above resistance")
+    elif stop_mode == "atr":
+        vol_stop = entry - sign * ATR_STOP_MULT * atr_v * math.sqrt(days)
+        if (up and vol_stop > widest) or (not up and vol_stop < widest):
+            stop, stop_basis = vol_stop, f"{ATR_STOP_MULT:g} x typical move (volatility)"
     target, stop, entry = float(target), float(stop), float(entry)
     reward, risk = abs(target - entry), abs(entry - stop)
     return {"entry": round(entry, 2), "target": round(target, 2), "stop": round(stop, 2),

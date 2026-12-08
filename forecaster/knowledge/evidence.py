@@ -24,6 +24,11 @@ How confidence is built:
     they are kept small; the feedback loop grows or shrinks them as calls resolve.
   - For short calls, an earnings report inside the window pulls the confidence toward 50%:
     it is a coin flip the signals cannot see.
+
+Changing markets: the technical probability and the trade bar come from the calibration
+for today's market state (uptrend/downtrend x calm/volatile VIX). If the walk-forward test
+found the model loses money in that state, or never tested it there, a call that clears
+the bar is a watch item, not a trade.
 """
 from __future__ import annotations
 
@@ -115,9 +120,17 @@ def ev_technicals(ctx: Context) -> Evidence:
     sig = tech.signal_frame(df, spy, vix)
     last = sig.iloc[-1]
     w = ctx.params["weights"]
-    cal = backtest.Calibration.from_dict(ctx.params["calibration"])
+    state = str(tech.market_states(df.index[-1:], spy, vix)[-1])
+    sp = (ctx.params.get("states") or {}).get(state)
+    cal = backtest.Calibration.from_dict((sp or ctx.params)["calibration"])
     raw = tech.net_score(last, w)
     p0 = float(cal.apply(raw))
+    if ctx.params.get("states"):
+        state_info = {"name": state, "trade_bar": sp["trade_threshold"] if sp else ctx.params["trade_threshold"],
+                      "status": sp["status"] if sp else "untested",
+                      "out_of_sample": sp["out_of_sample"] if sp else None}
+    else:                                       # model saved before market states existed
+        state_info = {"name": state, "trade_bar": ctx.params["trade_threshold"], "status": "ok"}
     hv, lv = (s.to_numpy() for s in tech.swing_points(df))
     t = len(df) - 1
     res, sup = tech.levels_at(hv, lv, t, float(last["close"]), float(last["atr14"]))
@@ -127,7 +140,9 @@ def ev_technicals(ctx: Context) -> Evidence:
                                ctx.params.get("target_scale", 1.0), ctx.params.get("stop_mode", "fixed"))
     return Evidence("technicals", "ok", None, {
         "as_of": str(df.index[-1].date()), "price": round(price, 2), "raw_score": round(raw, 4),
-        "calibrated_probability": round(p0, 4),
+        "calibrated_probability": round(p0, 4), "market_state": state_info,
+        "volatility": {"annualised_20d_pct": round(float(last["vol20"]) * 100, 1),
+                       "vs_own_1y_median": round(float(last["vol_ratio"]), 2)},
         "signals": {k: round(float(last[k]), 3) for k in tech.SIGNALS},
         "rsi14": round(float(last["rsi14"]), 1), "sma50": round(float(last["sma50"]), 2),
         "sma200": round(float(last["sma200"]), 2), "atr14": round(float(last["atr14"]), 2),
@@ -397,6 +412,10 @@ def run(symbol: str, horizon: str, params: dict | None = None, stop_pct: float |
             fetched.append(f"{name}:{evidence[name].status}")
         conf = confidence(evidence, horizon, cw)
         c = conf["confidence"]
+        tev = evidence.get("technicals")
+        ms = tev.detail.get("market_state") if tev and tev.status == "ok" else None
+        if ms:
+            bar = ms["trade_bar"]
         missing = [n for n in REQUIRED[horizon] if evidence.get(n) is None or evidence[n].status != "ok"]
         needs_agent = [n for n in missing if evidence[n].status == "needs_agent"]
         failed = [n for n in missing if evidence[n].status == "failed"]
@@ -412,7 +431,7 @@ def run(symbol: str, horizon: str, params: dict | None = None, stop_pct: float |
         elif c >= bar and _expected_value(evidence, c) <= 0:
             status = "pass"                                    # likely to win, but not worth the risk
         elif c >= bar:
-            status = "trade" if validated else "watch"
+            status = "trade" if validated and (not ms or ms["status"] == "ok") else "watch"
         elif c >= bar - GREY_ZONE and not deepened:
             status = "deepen"
         else:
@@ -439,7 +458,8 @@ def run(symbol: str, horizon: str, params: dict | None = None, stop_pct: float |
         "failed": {n: evidence[n].error for n in evidence if evidence[n].status == "failed"} or None,
         "evidence": {n: {"category": e.category, "score": e.score, **e.detail}
                      for n, e in evidence.items() if e.status == "ok"},
-        "note": _note(status, validated, bar),
+        "market_state": ms,
+        "note": _note(status, validated, bar, ms),
     }
     if save:
         DOSSIER_DIR.mkdir(parents=True, exist_ok=True)
@@ -447,10 +467,14 @@ def run(symbol: str, horizon: str, params: dict | None = None, stop_pct: float |
     return out
 
 
-def _note(status: str, validated: bool, bar: float) -> str:
+def _note(status: str, validated: bool, bar: float, ms: dict | None = None) -> str:
+    why = ("this horizon failed its backtest" if not validated else
+           f"the model {({'blocked': 'lost money', 'no_edge': 'picked no better than buying anything'}).get(ms['status'] if ms else '', 'was never properly tested')} "
+           f"in today's market state ({ms['name'] if ms else '?'})")
     return {
-        "trade": f"All required evidence is in and confidence clears the tested {bar:.0%} bar.",
-        "watch": f"Clears {bar:.0%}, but this horizon failed its backtest: treat as a watch item, not a trade.",
+        "trade": f"All required evidence is in and confidence clears the tested {bar:.0%} bar"
+                 + (f" for a {ms['name']} market." if ms else "."),
+        "watch": f"Clears {bar:.0%}, but {why}: treat as a watch item, not a trade.",
         "needs_agent": "Web-search the queries, record_news(..., searched_symbols=[symbol]), then run again.",
         "pass": f"No trade: confidence below {bar:.0%} with all evidence in, no news could lift it, "
                 "or the target pays too little for the stop (expected value at or below zero).",

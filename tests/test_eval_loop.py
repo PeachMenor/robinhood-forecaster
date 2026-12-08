@@ -39,6 +39,23 @@ def test_trade_levels():
     assert lv["stop"] == 80                                              # never wider than 20%
 
 
+def test_volatility_stop_is_tighter_for_calm_stocks():
+    lv = tech.trade_levels(100, 1, "up", "short", 20, [], [], stop_mode="atr")
+    assert lv["stop"] == pytest.approx(100 - 2 * 10 ** 0.5, abs=0.01) and "volatility" in lv["stop_basis"]
+    assert tech.trade_levels(100, 5, "up", "short", 20, [], [], stop_mode="atr")["stop"] == 80   # capped at 20%
+
+
+def test_market_states():
+    idx = pd.bdate_range("2022-01-03", periods=300)
+    up = pd.DataFrame({"Close": np.linspace(100, 200, 300)}, index=idx)
+    down = pd.DataFrame({"Close": np.linspace(200, 100, 300)}, index=idx)
+    vix = pd.Series(np.where(np.arange(300) < 250, 15.0, 30.0), index=idx)
+    assert list(tech.market_states(idx[[240, 299]], up, vix)) == ["uptrend_calm", "uptrend_volatile"]
+    assert tech.market_states(idx[-1:], down, vix)[0] == "downtrend_volatile"
+    sig = tech.signal_frame(bars(), bars(seed=2), vix.reindex(bars().index).ffill())
+    assert {"vol_regime", "vix_trend"} <= set(sig.columns)
+
+
 def test_simulate():
     hi = np.array([100, 101, 103, 110.0])
     lo = np.array([100, 99, 95, 100.0])
@@ -95,21 +112,53 @@ def test_evaluate_rejects_noise():
     assert not r["met"]
 
 
+def state_samples(seed=4, n=8000, bad_state="downtrend_volatile", drift=False):
+    """The signal works in every market state but one; with drift, it stops working lately."""
+    rng = np.random.default_rng(seed)
+    X = rng.uniform(-1, 1, (n, len(tech.SIGNALS)))
+    st = rng.choice(tech.STATES, n, p=[0.4, 0.2, 0.1, 0.3])
+    days = np.sort(rng.integers(730000, 734000, n))
+    good = X[:, 0] > 0.6
+    edge = np.where(st == bad_state, -0.25, 0.4) * good
+    if drift:
+        edge = np.where(days > np.quantile(days, 0.88), -0.3 * good, edge)
+    ret = np.where(rng.uniform(size=n) < 0.45 + edge, 3.0, -3.0)
+    return bt.Samples(X, ret, days, [], {}, st)
+
+
+def test_walk_forward_blocks_the_state_where_the_model_fails():
+    r = bt.evaluate_horizon(state_samples(), "short", trials=30)
+    assert len(r["folds"]) == bt.FOLDS and r["met"]
+    # the calibration for that state learns it and rarely reaches the bar there; either way no trades
+    assert r["states"]["downtrend_volatile"]["status"] in {"blocked", "untested"}
+    assert r["states"]["uptrend_calm"]["status"] == "ok"
+    # the volatile downtrend gets its own, lower curve: the same score means less there
+    hi = 0.9
+    cal = lambda n: bt.Calibration.from_dict(r["states"][n]["calibration"]).apply(hi)
+    assert cal("downtrend_volatile") < cal("uptrend_calm")
+
+
+def test_walk_forward_catches_drift():
+    r = bt.evaluate_horizon(state_samples(drift=True), "short", trials=30)
+    assert r["drift"] and not r["met"] and "latest period" in r["test_high_confidence"]["reason"]
+    assert not bt.evaluate_horizon(state_samples(), "short", trials=30)["drift"]
+
+
 def test_run_widens_evidence_until_met(monkeypatch):
     calls = []
 
     def fake_build(symbols, period, horizon, stop_pct, loader, scale, mode):
         calls.append(period)
-        rng = np.random.default_rng(len(symbols) + (period == "10y"))
+        rng = np.random.default_rng(len(symbols) + (period == "max"))
         n = 6000
         X = rng.uniform(-1, 1, (n, len(tech.SIGNALS)))
-        edge = 0.4 if period == "10y" else 0.0            # only the last stage has signal
+        edge = 0.4 if period == "max" else 0.0            # only the last stage has signal
         ret = np.where(rng.uniform(size=n) < 0.45 + edge * (X[:, 0] > 0.6), 3.0, -3.0)
         return bt.Samples(X, ret, np.sort(rng.integers(730000, 732000, n)), list(symbols))
     monkeypatch.setattr(bt, "build_samples", fake_build)
     out = bt.run(horizons=("short",), trials=20, log=lambda *a: None)
-    assert out["horizons"]["short"]["met"] and out["horizons"]["short"]["stage"].startswith("+ 10 years")
-    assert calls.count("5y") == 2 * len(bt.TARGET_SCALES) * len(bt.STOP_MODES)
+    assert out["horizons"]["short"]["met"] and out["horizons"]["short"]["stage"].startswith("+ full history")
+    assert calls.count("10y") == 2 * len(bt.TARGET_SCALES) * len(bt.STOP_MODES)
 
 
 # ---- evidence loop ------------------------------------------------------------
@@ -120,14 +169,15 @@ PARAMS = {"stop_pct": 20, "horizons": {h: {
 
 
 def fake_collectors(monkeypatch, p0=0.66, score=0.5, web="ok", fail=None, earnings_inside=False,
-                    levels=None):
+                    levels=None, state=None):
     def make(name):
         def f(ctx):
             if name == fail:
                 raise RuntimeError("source down")
             if name == "technicals":
-                return ev.Evidence(name, "ok", None, {"calibrated_probability": p0, "levels": levels or {
-                    "entry": 100, "target": 110, "stop": 80, "reward_pct": 10, "risk_pct": 20}})
+                return ev.Evidence(name, "ok", None, {"calibrated_probability": p0, "market_state": state,
+                                                      "levels": levels or {"entry": 100, "target": 110, "stop": 80,
+                                                                           "reward_pct": 10, "risk_pct": 20}})
             if name == "news_web" and web != "ok":
                 return ev.Evidence(name, "needs_agent", None, {"queries": ["q"]})
             if name == "earnings":
@@ -204,3 +254,22 @@ def test_loop_passes_on_negative_expected_value(monkeypatch, tmp_path):
                     levels={"entry": 100, "target": 103, "stop": 80, "reward_pct": 3, "risk_pct": 20})
     out = run(tmp_path)
     assert out["confidence"] >= 0.70 and out["status"] == "pass" and out["expected_value_pct"] < 0
+
+
+def test_loop_uses_market_state(monkeypatch, tmp_path):
+    blocked = {"name": "downtrend_volatile", "trade_bar": 0.70, "status": "blocked"}
+    fake_collectors(monkeypatch, p0=0.66, score=0.6, state=blocked)
+    out = run(tmp_path)
+    assert out["status"] == "watch" and "lost money" in out["note"]
+    strict = {"name": "uptrend_calm", "trade_bar": 0.80, "status": "ok"}
+    fake_collectors(monkeypatch, p0=0.66, score=0.6, state=strict)
+    out = run(tmp_path)
+    assert out["trade_bar"] == 0.80 and out["status"] != "trade"
+
+
+def test_bunched_trades_do_not_pass():
+    """Thousands of trades taken in a handful of weeks are a few bets, not proof."""
+    s = state_samples()
+    s.days = np.sort(np.random.default_rng(5).choice(np.arange(730000, 734000, 7)[:24], len(s)))
+    r = bt.evaluate_horizon(s, "short", trials=30)
+    assert not r["met"] and "different weeks" in r["test_high_confidence"]["reason"]

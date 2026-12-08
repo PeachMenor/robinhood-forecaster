@@ -28,9 +28,9 @@ confidence level. It does not trade.
 2. Refresh `private/memory/portfolio_snapshot.json` from `get_portfolio` / `get_equity_positions`
    (percent weights per ticker and sector, cash percent).
 3. Read the latest review in `private/memory/lessons.md` and use its reason-type weights.
-4. If `model_status` is missing or over 30 days old, run `python -m forecaster.cli eval` (the eval
-   loop: it tunes and backtests the model until 70%+ calls hold up out of sample, or reports
-   which horizons cannot reach it).
+4. If `model_status` is missing, over 30 days old, or shows `drift` on a horizon, run
+   `python -m forecaster.cli eval` (the eval loop: it tunes and walk-forward tests the model until
+   70%+ calls hold up out of sample, per market state, or reports which horizons cannot reach it).
 5. `market_overview` once per session: the regime and which sectors and themes lead.
 
 ## The evidence loop (run it; do not stop to ask the user)
@@ -39,7 +39,10 @@ For each ticker and horizon, call `evidence_loop(symbol, horizon)` and act on `s
   own sentiment, impact and why, and pass `searched_symbols=[symbol]` (even if nothing was found).
   Then call `evidence_loop` again. Repeat until the status is final.
 - `trade`: the call clears the tested bar; present it with entry, target, stop and the evidence.
-- `watch`: clears the bar on a horizon that failed its backtest; show it as a watch item only.
+- `watch`: clears the bar, but the horizon failed its backtest or the model is `blocked`,
+  `no_edge` or `untested` in today's market state; show it as a watch item only, with the reason.
+- Always name the market state (`market_state.name`) and the stock's volatility against its norm
+  next to a call: the same setup means less in a volatile downtrend.
 - `pass` or `insufficient_data`: no trade; say why in one line.
 Cross-check the levels with Robinhood (`get_equity_quotes`, `preview_scan` pivots) before showing them.
 Only after every ticker has a final status do you report to the user.
