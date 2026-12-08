@@ -17,3 +17,6 @@ __pycache__/
 
 # Local MCP config (contains machine paths)
 .mcp.json
+
+# Public SEC filings cache
+.cache/

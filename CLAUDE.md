@@ -17,6 +17,9 @@ confidence level. It does not trade.
 - Robinhood MCP: quotes, technical indicators, fundamentals, SEC filings, politician trades, your positions.
 - yfinance MCP (this repo, read-only): holders, insider trades, ETF holdings, analyst changes, news, earnings.
   Cross-check prices against Robinhood when they disagree; Yahoo can lag.
+- knowledge MCP (this repo): market regime and sector/theme ranking, famous fund managers' full
+  portfolios and quarter-on-quarter changes from SEC 13F filings, and the 14-day news record.
+  13F data is weeks old: say so, and check `stale`.
 - Web search: the built-in search tool (no Perplexity search connector is available yet).
   Use it for news from the last 14 days that moves a stock.
 
@@ -25,6 +28,10 @@ confidence level. It does not trade.
 2. Refresh `private/memory/portfolio_snapshot.json` from `get_portfolio` / `get_equity_positions`
    (percent weights per ticker and sector, cash percent).
 3. Read the latest review in `private/memory/lessons.md` and use its reason-type weights.
+4. `market_overview` once per session: the regime (risk on or off) and which sectors and themes lead.
+5. For each ticker: `collect_news` for it and SPY, then web-search the last 14 days for what moved
+   it and `record_news` each story that matters, with your own sentiment, impact and why.
+   Then read `news_window`. Add `famous_moves` (13F) and `get_insider_trades` (Form 4).
 
 ## Every forecast
 - Classify by horizon (short < 4 weeks, medium 1-6 months, long 6+ months; see horizons.md).

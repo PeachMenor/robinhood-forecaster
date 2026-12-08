@@ -2,7 +2,18 @@
   "mcpServers": {
     "yfinance": {
       "command": "/ABSOLUTE/PATH/TO/robinhood-forecaster/.venv/bin/python",
-      "args": ["-m", "forecaster.yfinance_mcp.server"],
+      "args": [
+        "-m",
+        "forecaster.yfinance_mcp.server"
+      ],
+      "cwd": "/ABSOLUTE/PATH/TO/robinhood-forecaster"
+    },
+    "knowledge": {
+      "command": "/ABSOLUTE/PATH/TO/robinhood-forecaster/.venv/bin/python",
+      "args": [
+        "-m",
+        "forecaster.knowledge.server"
+      ],
       "cwd": "/ABSOLUTE/PATH/TO/robinhood-forecaster"
     }
   }

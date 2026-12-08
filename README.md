@@ -12,7 +12,7 @@ own forecasts against what the market actually did.
 | Layer | Status | What it does |
 |---|---|---|
 | 1. Context and memory | done | Investor profile split into seven files, hard limits, forecast log, feedback loop |
-| 2. Knowledge | planned | Market map, 14-day news window, famous portfolios (13F, Form 4, politician trades) |
+| 2. Knowledge | done | Market map, 14-day news record, famous fund managers' full portfolios (13F) |
 | 3. Forecasting | planned | Scores per horizon, confidence, monitoring and backtests |
 
 ### Layer 1
@@ -34,6 +34,30 @@ own forecasts against what the market actually did.
   It also reports trade results: win rate, average win and loss, expectancy per trade, the
   break-even win rate and whether the record is net positive.
 - `forecaster/privacy/guard.py`: blocks personal or financial data from being committed.
+
+### Layer 2
+
+A second MCP server, `forecaster/knowledge/` (`python -m forecaster.knowledge.server`):
+
+| Tool | Returns |
+|---|---|
+| `market_overview` | Market regime (SPY against its 50- and 200-day averages, VIX), the 11 sectors and theme ETFs ranked against SPY |
+| `theme_members` | Stocks in a theme (AI, semiconductors, quantum, clean energy, nuclear, cybersecurity, innovation) or sector |
+| `list_fund_managers` | The fund managers tracked |
+| `fund_portfolio` | A manager's whole portfolio from the latest SEC 13F filing |
+| `fund_changes` | New, added, reduced and exited positions against the quarter before |
+| `famous_moves` | Which tracked managers hold a stock and whether they bought or sold it |
+| `collect_news` | Pulls Yahoo headlines into the local news record |
+| `record_news` | Adds headlines found by web search, with the agent's own reading |
+| `news_window` | The last 14 days of news, newest first, with a net tone per ticker |
+
+13F filings come from SEC EDGAR, which asks for a contact address in the User-Agent. Put one in
+`private/.env` as `SEC_USER_AGENT="robinhood-forecaster <contact email>"` (a throwaway address is fine).
+Filings are cached in `.cache/sec/`. They show long US positions at quarter end, filed up to 45 days
+later, so they are weeks old; `stale` marks a manager whose latest filing is over 200 days old.
+The tracked managers are listed in `private/knowledge_settings.yaml` (defaults in `sec13f.py`).
+The news record lives in `private/knowledge/news.jsonl`. Insider trades (Form 4) come from the
+yfinance server's `get_insider_trades`.
 
 ## Setup
 
