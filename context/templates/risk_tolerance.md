@@ -6,6 +6,7 @@ max_sector_pct: 30                  # largest share in one sector
 options_allowed: false
 margin_allowed: false
 min_confidence_to_show: 0.55        # hide forecasts below this calibrated confidence
+stop_loss_pct: 20                   # default stop loss, percent from entry; no call may use a wider one
 ---
 # Risk tolerance
 

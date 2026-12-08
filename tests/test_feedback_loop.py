@@ -3,9 +3,9 @@ from datetime import date, timedelta
 import pytest
 
 from forecaster.memory.feedback import (
-    Calibrator, brier_score, category_weights, reason_reliability, summary_markdown,
+    Calibrator, brier_score, category_weights, reason_reliability, summary_markdown, trade_stats,
 )
-from forecaster.memory.forecast_log import Forecast, ForecastLog, Reason
+from forecaster.memory.forecast_log import Forecast, ForecastLog, Reason, stop_loss_for
 
 D0 = date(2026, 12, 1)
 
@@ -13,7 +13,9 @@ D0 = date(2026, 12, 1)
 def make(log, ticker="AAPL", direction="up", conf=0.7, horizon="short", days=10, reasons=None):
     reasons = reasons or [Reason("technical", "RSI oversold", "bullish"),
                           Reason("news", "strong earnings beat", "bullish")]
-    fc = Forecast(ticker, horizon, D0, D0 + timedelta(days=days), 100.0, direction, 2, 8, conf, conf, reasons)
+    levels = {"up": (100.0, 120.0, 80.0), "down": (100.0, 80.0, 120.0)}.get(direction, (None, None, None))
+    fc = Forecast(ticker, horizon, D0, D0 + timedelta(days=days), 100.0, direction, 2, 8, conf, conf, reasons,
+                  entry_price=levels[0], target_price=levels[1], stop_loss_price=levels[2])
     log.add_forecast(fc)
     return fc
 
@@ -103,3 +105,95 @@ def test_reason_reliability_and_weights(log):
     assert w["technical"] > 1.0 > w["news"]
     md = summary_markdown(states, today=D0)
     assert "| technical |" in md and "Brier" in md
+
+
+# ---- entry, target and stop ------------------------------------------------
+
+def trade(log, direction="up", entry=130.0, target=155.0, stop=None, horizon="medium"):
+    stop = stop if stop is not None else stop_loss_for(entry, direction, 20)
+    fc = Forecast("NVDA", horizon, D0, D0 + timedelta(days=60), entry, direction, 5, 20, 0.6, 0.6,
+                  [Reason("technical", "weekly R1 at 155", "bullish" if direction == "up" else "bearish")],
+                  entry_price=entry, target_price=target, stop_loss_price=stop)
+    log.add_forecast(fc)
+    return fc
+
+
+def test_default_stop_is_20_pct():
+    assert stop_loss_for(130.0, "up", 20) == 104.0
+    assert stop_loss_for(130.0, "down", 20) == 156.0
+
+
+def test_trade_needs_levels_on_the_right_side(log):
+    with pytest.raises(ValueError, match="entry_price, target_price and stop_loss_price"):
+        log.add_forecast(Forecast("NVDA", "short", D0, D0 + timedelta(days=5), 130, "up", 1, 5, 0.6, 0.6,
+                                  [Reason("news", "x", "bullish")]))
+    with pytest.raises(ValueError, match="stop_loss_price < entry_price < target_price"):
+        trade(log, target=120.0)
+    with pytest.raises(ValueError, match="target_price < entry_price < stop_loss_price"):
+        trade(log, direction="down", target=150.0)
+    flat = make(log, direction="flat")  # a flat call is not a trade and needs no levels
+    assert flat.entry_price is None
+
+
+def test_reward_risk_and_breakeven(log):
+    fc = trade(log)  # +19.2% to target, -20% to stop
+    assert fc.reward_pct == pytest.approx(19.23, abs=0.01) and fc.risk_pct == pytest.approx(20.0)
+    assert fc.breakeven_win_rate == pytest.approx(20 / 39.23, abs=0.001)
+
+
+def test_target_hit_resolves_at_target(log):
+    fc = trade(log)
+    log.add_checkpoint(fc.id, D0 + timedelta(days=7), 140.0, low=131.0, high=142.0)
+    assert log.state()[fc.id].is_open
+    log.add_checkpoint(fc.id, D0 + timedelta(days=14), 152.0, low=145.0, high=156.5)
+    st = log.state()[fc.id]
+    assert st.exit_reason == "hit_target" and st.final_price == 155.0
+    assert st.trade_return_pct == pytest.approx(19.23, abs=0.01) and st.direction_hit
+
+
+def test_stop_hit_and_gap_through_stop(log):
+    fc = trade(log)
+    log.add_checkpoint(fc.id, D0 + timedelta(days=7), 110.0, low=103.0, high=118.0)
+    st = log.state()[fc.id]
+    assert st.exit_reason == "hit_stop" and st.final_price == 104.0 and st.trade_return_pct == pytest.approx(-20.0)
+    gap = trade(log)
+    log.add_checkpoint(gap.id, D0 + timedelta(days=7), 95.0, low=92.0, high=99.0)  # whole day below the stop
+    assert log.state()[gap.id].final_price == 99.0
+
+
+def test_bar_touching_both_assumes_stop(log):
+    fc = trade(log)
+    log.add_checkpoint(fc.id, D0 + timedelta(days=7), 130.0, low=100.0, high=160.0)
+    assert log.state()[fc.id].exit_reason == "hit_stop"
+
+
+def test_short_trade_returns_are_inverted(log):
+    fc = trade(log, direction="down", target=110.0)  # stop 156
+    log.add_checkpoint(fc.id, D0 + timedelta(days=7), 112.0, low=109.0, high=125.0)
+    st = log.state()[fc.id]
+    assert st.exit_reason == "hit_target" and st.trade_return_pct == pytest.approx(15.38, abs=0.01)
+
+
+def test_expired_trade_and_trade_stats(log):
+    win, loss, flat_exit = trade(log), trade(log), trade(log)
+    log.add_checkpoint(win.id, D0 + timedelta(days=5), 150, low=140, high=156)    # +19.2%
+    log.add_checkpoint(loss.id, D0 + timedelta(days=5), 105, low=100, high=120)   # -20%
+    st = log.resolve(flat_exit.id, D0 + timedelta(days=60), 143.0)                  # +10%, expired
+    assert st.exit_reason == "expired" and st.trade_return_pct == pytest.approx(10.0)
+    ts = trade_stats(list(log.state().values()))
+    assert (ts.trades, ts.wins, ts.hit_target, ts.hit_stop, ts.expired) == (3, 2, 1, 1, 1)
+    assert ts.expectancy_pct == pytest.approx((19.23 - 20 + 10) / 3, abs=0.01) and ts.net_positive
+    md = summary_markdown(list(log.state().values()), D0 + timedelta(days=60))
+    assert "Expectancy per trade" in md and "positive" in md
+
+
+def test_old_log_lines_still_load(log):
+    log.path.write_text('{"event": "forecast_created", "ticker": "AAPL", "horizon": "short", '
+                        '"created_on": "2026-12-01", "target_date": "2026-12-05", "price_at_forecast": 100.0, '
+                        '"direction": "flat", "move_low_pct": -1, "move_high_pct": 1, "raw_confidence": 0.6, '
+                        '"confidence": 0.6, "reasons": [{"category": "news", "claim": "x", '
+                        '"expected_effect": "neutral", "weight": 1.0, "source": "", "id": "r1"}], '
+                        '"sector": "", "id": "old1"}\n'
+                        '{"event": "resolved", "forecast_id": "old1", "on": "2026-12-05", "price": 100.5}\n')
+    st = log.state()["old1"]
+    assert st.exit_reason == "expired" and st.trade_return_pct is None

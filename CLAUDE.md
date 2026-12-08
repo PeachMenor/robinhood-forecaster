@@ -17,6 +17,8 @@ confidence level. It does not trade.
 - Robinhood MCP: quotes, technical indicators, fundamentals, SEC filings, politician trades, your positions.
 - yfinance MCP (this repo, read-only): holders, insider trades, ETF holdings, analyst changes, news, earnings.
   Cross-check prices against Robinhood when they disagree; Yahoo can lag.
+- Web search: the built-in search tool (no Perplexity search connector is available yet).
+  Use it for news from the last 14 days that moves a stock.
 
 ## Before every forecast
 1. `python -m forecaster.cli validate`, then read every file in `private/context/`.
@@ -29,7 +31,22 @@ confidence level. It does not trade.
 - Record it with `ForecastLog.add_forecast`, with one `Reason` per driver (category, claim,
   expected effect, weight, source). The raw model confidence goes in `raw_confidence`;
   `Calibrator().fit(log.state().values()).adjust(raw, horizon)` goes in `confidence`.
+- Every up or down call is a trade plan with three prices, all recorded in the forecast:
+  - `entry_price`: where to open the trade.
+  - `stop_loss_price`: `stop_loss_for(entry, direction, profile.stop_loss_pct)` (20% by default);
+    a tighter stop at a support level is allowed, a wider one is not.
+  - `target_price`: from technical analysis: support and resistance (Robinhood `preview_scan` pivots),
+    moving averages, momentum (RSI, MACD), ATR, and candlestick price action. Name the level used
+    in a `technical` or `price_action` reason.
+  - Show the reward, the risk, reward-to-risk and the break-even win rate. A target closer than
+    the stop needs a win rate above 50% to pay; say so.
 - Run `forecaster.context.constraints.check`; hide anything blocked, show warnings beside it.
+- At each checkpoint pass the low and high since the last check (`get_equity_historicals` daily
+  bars); the log closes the trade itself when the stop or the target is touched.
+- The objective is to stay net positive and reach the profile's target return (20%+ a year):
+  `feedback.trade_stats` reports win rate, expectancy per trade and whether the record is net positive.
+- The user places every order. Only if asked, preview the bracket with `review_advanced_order`
+  (take-profit at the target, stop at the stop); never call `place_*`.
 
 ## Feedback loop (run at the start of each session)
 1. `python -m forecaster.cli due` lists forecasts needing a check.

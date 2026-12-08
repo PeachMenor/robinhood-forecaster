@@ -21,6 +21,9 @@ class TradeIdea:
     proposed_weight_pct: float = 0  # share of portfolio the idea would take
     uses_options: bool = False
     uses_margin: bool = False
+    entry_price: float | None = None
+    target_price: float | None = None
+    stop_loss_price: float | None = None
 
 
 @dataclass
@@ -74,6 +77,26 @@ def check(idea: TradeIdea, profile: Profile, portfolio: PortfolioState | None = 
         if portfolio.cash_pct and cash_after < floor:
             out.append(Violation("cash_floor", "warn",
                                  f"cash would fall to {cash_after:.1f}%, below your {floor:g}% floor"))
+
+    # Every up or down call is a trade plan: entry, target and stop, stop no wider than the profile's.
+    if idea.direction in ("up", "down"):
+        levels = (idea.entry_price, idea.target_price, idea.stop_loss_price)
+        if any(v is None or v <= 0 for v in levels):
+            out.append(Violation("trade_levels", "block", "an up or down call needs an entry, a target and a stop loss"))
+        else:
+            entry, target, stop = levels
+            risk = abs(entry - stop) / entry * 100
+            reward = abs(target - entry) / entry * 100
+            ordered = stop < entry < target if idea.direction == "up" else target < entry < stop
+            if not ordered:
+                out.append(Violation("trade_levels", "block", "target and stop are on the wrong side of the entry"))
+            elif risk > profile.stop_loss_pct + 0.01:
+                out.append(Violation("stop_too_wide", "block",
+                                     f"the stop is {risk:.1f}% from entry; your limit is {profile.stop_loss_pct:g}%"))
+            elif reward < risk:
+                out.append(Violation("reward_risk", "warn",
+                                     f"the target pays {reward:.1f}% against a {risk:.1f}% risk; "
+                                     f"it must hit more than {risk / (risk + reward):.0%} of the time to break even"))
 
     # Money needed before this horizon ends should not be tied up in it.
     horizon_end = today + timedelta(days=profile.horizons[idea.horizon].max_days)

@@ -25,9 +25,14 @@ own forecasts against what the market actually did.
   for upcoming withdrawals).
 - `forecaster/memory/forecast_log.py`: an append-only log of every forecast, its reasons, the
   price checks while it is open, whether each reason actually played out, and the final result.
+  Every up or down call carries an entry, a target from technical analysis and a stop loss
+  (20% from entry by default, set by `stop_loss_pct`). A check that shows the day's low and high
+  closes the trade when either level is touched, as target hit, stop hit or expired.
 - `forecaster/memory/feedback.py`: the feedback loop. It measures calibration (when the agent said
   70%, was it right 70% of the time?), recalibrates confidence per horizon, scores each kind of
   reason by how often it played out, and labels each call as right or wrong for the right or wrong reasons.
+  It also reports trade results: win rate, average win and loss, expectancy per trade, the
+  break-even win rate and whether the record is net positive.
 - `forecaster/privacy/guard.py`: blocks personal or financial data from being committed.
 
 ## Setup

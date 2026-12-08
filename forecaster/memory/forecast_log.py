@@ -5,7 +5,11 @@ Every change is an event appended as one JSON line, so history is never rewritte
   forecast_created  a new forecast with its reasons and raw/shown confidence
   checkpoint        a price check while the forecast is open (the monitoring step)
   reason_check      whether one stated reason is actually playing out in the market
-  resolved          the final price at the target date, which settles the outcome
+  resolved          the exit: target hit, stop hit, or the target date passed (expired)
+
+Every up or down call is a trade plan with three prices: entry, target (from technical
+analysis) and stop loss. A checkpoint that shows the day's low and high resolves the
+forecast as soon as the stop or the target is touched.
 
 state() replays the events into one ForecastState per forecast.
 """
@@ -18,7 +22,8 @@ from datetime import date, timedelta
 from pathlib import Path
 
 DIRECTIONS = {"up", "down", "flat"}
-REASON_CATEGORIES = {"technical", "fundamental", "news", "smart_money", "macro"}
+REASON_CATEGORIES = {"technical", "price_action", "fundamental", "news", "smart_money", "macro"}
+EXIT_REASONS = {"hit_target", "hit_stop", "expired"}
 EFFECTS = {"bullish", "bearish", "neutral"}
 VERDICTS = {"confirmed", "contradicted", "unclear"}
 
@@ -30,7 +35,7 @@ FLAT_BAND_PCT = {"short": 1.0, "medium": 3.0, "long": 5.0}
 
 @dataclass
 class Reason:
-    category: str                 # technical | fundamental | news | smart_money | macro
+    category: str                 # technical | price_action | fundamental | news | smart_money | macro
     claim: str                    # e.g. "RSI 28: oversold, likely bounce"
     expected_effect: str          # bullish | bearish | neutral
     weight: float = 1.0           # share of the forecast this reason carried
@@ -52,7 +57,47 @@ class Forecast:
     confidence: float             # calibrated value shown to the user
     reasons: list[Reason]
     sector: str = ""
+    entry_price: float | None = None      # price the trade is opened at
+    target_price: float | None = None     # take-profit level from technical analysis
+    stop_loss_price: float | None = None  # exit if the trade goes this far against you
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+
+    @property
+    def is_trade(self) -> bool:
+        return self.direction in ("up", "down")
+
+    @property
+    def reward_pct(self) -> float | None:
+        """Gain at the target, percent of entry."""
+        if self.entry_price is None or self.target_price is None:
+            return None
+        return abs(self.target_price - self.entry_price) / self.entry_price * 100.0
+
+    @property
+    def risk_pct(self) -> float | None:
+        """Loss at the stop, percent of entry."""
+        if self.entry_price is None or self.stop_loss_price is None:
+            return None
+        return abs(self.entry_price - self.stop_loss_price) / self.entry_price * 100.0
+
+    @property
+    def reward_risk(self) -> float | None:
+        if not self.reward_pct or not self.risk_pct:
+            return None
+        return self.reward_pct / self.risk_pct
+
+    @property
+    def breakeven_win_rate(self) -> float | None:
+        """Share of trades that must hit the target to break even: risk / (risk + reward)."""
+        if not self.reward_pct or not self.risk_pct:
+            return None
+        return self.risk_pct / (self.risk_pct + self.reward_pct)
+
+
+def stop_loss_for(entry: float, direction: str, stop_pct: float) -> float:
+    """Default stop: stop_pct below entry for an up call, above it for a down call."""
+    sign = -1 if direction == "up" else 1
+    return round(entry * (1 + sign * stop_pct / 100.0), 2)
 
 
 @dataclass
@@ -61,6 +106,8 @@ class Checkpoint:
     price: float
     return_pct: float
     note: str = ""
+    low: float | None = None      # lowest price since the last check
+    high: float | None = None     # highest price since the last check
 
 
 @dataclass
@@ -81,6 +128,8 @@ class ForecastState:
     realized_return_pct: float | None = None
     direction_hit: bool | None = None
     in_range: bool | None = None
+    exit_reason: str | None = None        # hit_target | hit_stop | expired
+    trade_return_pct: float | None = None # return from entry to exit (positive = made money)
 
     @property
     def is_open(self) -> bool:
@@ -121,6 +170,32 @@ def direction_hit(direction: str, horizon: str, ret_pct: float) -> bool:
     return ret_pct > 0 if direction == "up" else ret_pct < 0
 
 
+def trade_return(fc: Forecast, exit_price: float) -> float | None:
+    if not fc.is_trade or fc.entry_price is None:
+        return None
+    r = pct_change(fc.entry_price, exit_price)
+    return r if fc.direction == "up" else -r
+
+
+def touched_level(fc: Forecast, low: float, high: float) -> tuple[str, float] | None:
+    """Did the price range [low, high] reach the stop or the target? The stop is checked first:
+    when one bar touches both we cannot tell the order, so assume the worse outcome."""
+    if not fc.is_trade or fc.stop_loss_price is None or fc.target_price is None:
+        return None
+    stop, target = fc.stop_loss_price, fc.target_price
+    if fc.direction == "up":
+        if low <= stop:
+            return "hit_stop", min(stop, high)     # a gap below the stop fills lower
+        if high >= target:
+            return "hit_target", target
+    else:
+        if high >= stop:
+            return "hit_stop", max(stop, low)
+        if low <= target:
+            return "hit_target", target
+    return None
+
+
 def _jsonable(obj):
     if isinstance(obj, date):
         return obj.isoformat()
@@ -155,6 +230,14 @@ class ForecastLog:
             problems.append("target_date must be after created_on")
         if not fc.reasons:
             problems.append("a forecast needs at least one reason")
+        if fc.is_trade:
+            levels = (fc.entry_price, fc.target_price, fc.stop_loss_price)
+            if any(v is None or v <= 0 for v in levels):
+                problems.append("an up or down call needs entry_price, target_price and stop_loss_price")
+            elif fc.direction == "up" and not fc.stop_loss_price < fc.entry_price < fc.target_price:
+                problems.append("an up call needs stop_loss_price < entry_price < target_price")
+            elif fc.direction == "down" and not fc.target_price < fc.entry_price < fc.stop_loss_price:
+                problems.append("a down call needs target_price < entry_price < stop_loss_price")
         for r in fc.reasons:
             if r.category not in REASON_CATEGORIES:
                 problems.append(f"reason category {r.category!r}")
@@ -176,10 +259,18 @@ class ForecastLog:
             raise ValueError(f"forecast {forecast_id} is already resolved")
         return st
 
-    def add_checkpoint(self, forecast_id: str, on: date, price: float, note: str = "") -> Checkpoint:
+    def add_checkpoint(self, forecast_id: str, on: date, price: float, note: str = "",
+                       low: float | None = None, high: float | None = None) -> Checkpoint:
+        """Record a price check. Pass the low and high since the last check (from daily bars):
+        if the stop or the target was touched, the forecast is resolved at that level."""
         st = self._require_open(forecast_id)
-        cp = Checkpoint(on, price, pct_change(st.forecast.price_at_forecast, price), note)
+        cp = Checkpoint(on, price, pct_change(st.forecast.price_at_forecast, price), note, low, high)
         self._append("checkpoint", {"forecast_id": forecast_id, **asdict(cp)})
+        lo = min(price, low) if low is not None else price
+        hi = max(price, high) if high is not None else price
+        hit = touched_level(st.forecast, lo, hi)
+        if hit:
+            self.resolve(forecast_id, on, hit[1], exit_reason=hit[0])
         return cp
 
     def check_reason(self, forecast_id: str, reason_id: str, on: date, verdict: str, evidence: str) -> None:
@@ -193,9 +284,12 @@ class ForecastLog:
         self._append("reason_check", {"forecast_id": forecast_id, "reason_id": reason_id,
                                       "on": on, "verdict": verdict, "evidence": evidence})
 
-    def resolve(self, forecast_id: str, on: date, price: float) -> ForecastState:
+    def resolve(self, forecast_id: str, on: date, price: float, exit_reason: str = "expired") -> ForecastState:
+        if exit_reason not in EXIT_REASONS:
+            raise ValueError(f"exit_reason must be one of {sorted(EXIT_REASONS)}")
         self._require_open(forecast_id)
-        self._append("resolved", {"forecast_id": forecast_id, "on": on, "price": price})
+        self._append("resolved", {"forecast_id": forecast_id, "on": on, "price": price,
+                                  "exit_reason": exit_reason})
         return self.state()[forecast_id]
 
     # ---- reading -------------------------------------------------------
@@ -218,7 +312,8 @@ class ForecastLog:
             if st is None:
                 continue
             if kind == "checkpoint":
-                st.checkpoints.append(Checkpoint(_d(ev["on"]), ev["price"], ev["return_pct"], ev.get("note", "")))
+                st.checkpoints.append(Checkpoint(_d(ev["on"]), ev["price"], ev["return_pct"], ev.get("note", ""),
+                                                 ev.get("low"), ev.get("high")))
             elif kind == "reason_check":
                 st.reason_checks.append(ReasonCheck(ev["reason_id"], _d(ev["on"]), ev["verdict"], ev["evidence"]))
             elif kind == "resolved":
@@ -227,6 +322,8 @@ class ForecastLog:
                 st.realized_return_pct = pct_change(fc.price_at_forecast, ev["price"])
                 st.direction_hit = direction_hit(fc.direction, fc.horizon, st.realized_return_pct)
                 st.in_range = fc.move_low_pct <= st.realized_return_pct <= fc.move_high_pct
+                st.exit_reason = ev.get("exit_reason", "expired")
+                st.trade_return_pct = trade_return(fc, ev["price"])
         return states
 
     def open_forecasts(self) -> list[ForecastState]:

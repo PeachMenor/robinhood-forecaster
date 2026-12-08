@@ -69,6 +69,7 @@ class Profile:
     benchmark: str
     priority: str
     horizons: dict[str, HorizonSpec] = field(default_factory=dict)
+    stop_loss_pct: float = 20.0   # default stop distance from entry, percent
 
     def horizon_for_days(self, days: int) -> str:
         for name, spec in self.horizons.items():
@@ -213,6 +214,7 @@ def load_profile(context_dir: Path | str) -> Profile:
         benchmark=str(ro.get("benchmark", "SPY")).upper(),
         priority=_choice(p, "priority", ro.get("priority"), {"capital_preservation", "balanced", "max_growth"}),
         horizons=horizons,
+        stop_loss_pct=_pct(p, "stop_loss_pct", rt.get("stop_loss_pct", 20), 0.5, 50),
     )
     if profile.max_position_pct > profile.max_sector_pct:
         p.append("max_position_pct cannot be above max_sector_pct")

@@ -5,7 +5,9 @@
 2. Reason audit  - for each kind of reason (technical, news, ...), how often did it
                    actually play out, and did it play out when the call was right?
                    category_weights() tells Layer 3 how much to trust each kind.
-3. Summary       - a markdown write-up appended to lessons.md.
+3. Trade results - with entry, target and stop on every call: win rate, average win and
+                   loss, expectancy per trade and whether the record is net positive.
+4. Summary       - a markdown write-up appended to lessons.md.
 
 With little history, every estimate is pulled toward a neutral prior so a handful of
 lucky or unlucky calls do not swing the numbers.
@@ -157,6 +159,67 @@ def outcome_counts(states: list[ForecastState]) -> dict[str, int]:
     return dict(counts)
 
 
+@dataclass
+class TradeStats:
+    trades: int
+    wins: int
+    hit_target: int
+    hit_stop: int
+    expired: int
+    avg_win_pct: float
+    avg_loss_pct: float           # positive number
+    total_return_pct: float       # sum of per-trade returns, equal size per trade
+    compounded_return_pct: float  # if each trade used the whole stake in turn
+
+    @property
+    def win_rate(self) -> float:
+        return self.wins / self.trades if self.trades else 0.0
+
+    @property
+    def expectancy_pct(self) -> float:
+        """Average return per trade, percent of the amount put in."""
+        return self.total_return_pct / self.trades if self.trades else 0.0
+
+    @property
+    def breakeven_win_rate(self) -> float | None:
+        """Win rate needed to break even at the average win and loss seen so far."""
+        if not self.avg_win_pct and not self.avg_loss_pct:
+            return None
+        return self.avg_loss_pct / (self.avg_win_pct + self.avg_loss_pct)
+
+    @property
+    def profit_factor(self) -> float | None:
+        losses = self.avg_loss_pct * (self.trades - self.wins)
+        return (self.avg_win_pct * self.wins) / losses if losses else None
+
+    @property
+    def net_positive(self) -> bool:
+        return self.total_return_pct > 0
+
+
+def trade_stats(states: list[ForecastState]) -> TradeStats | None:
+    """Results of closed up/down calls that carried entry, target and stop prices."""
+    rets = [(s.exit_reason, s.trade_return_pct) for s in states
+            if not s.is_open and s.trade_return_pct is not None]
+    if not rets:
+        return None
+    wins = [r for _, r in rets if r > 0]
+    losses = [-r for _, r in rets if r <= 0]
+    growth = 1.0
+    for _, r in rets:
+        growth *= 1 + r / 100.0
+    reasons = [e for e, _ in rets]
+    return TradeStats(
+        trades=len(rets), wins=len(wins),
+        hit_target=reasons.count("hit_target"), hit_stop=reasons.count("hit_stop"),
+        expired=reasons.count("expired"),
+        avg_win_pct=sum(wins) / len(wins) if wins else 0.0,
+        avg_loss_pct=sum(losses) / len(losses) if losses else 0.0,
+        total_return_pct=sum(r for _, r in rets),
+        compounded_return_pct=(growth - 1) * 100.0,
+    )
+
+
 def summary_markdown(states: list[ForecastState], today: date | None = None) -> str:
     today = today or date.today()
     done = [s for s in states if not s.is_open]
@@ -181,6 +244,15 @@ def summary_markdown(states: list[ForecastState], today: date | None = None) -> 
     for cat, cs in sorted(reason_reliability(states).items()):
         lines.append(f"| {cat} | {cs.confirm_rate:.0%} of {cs.confirmed + cs.contradicted} | "
                      f"{cs.hit_rate_when_confirmed:.0%} | {weights[cat]:.2f} |")
+    ts = trade_stats(done)
+    if ts:
+        be = f"{ts.breakeven_win_rate:.0%}" if ts.breakeven_win_rate is not None else "n/a"
+        lines += ["", "| Trades | Target hit | Stop hit | Expired | Win rate | Break-even win rate | "
+                      "Avg win | Avg loss | Expectancy per trade | Net |",
+                  "|---|---|---|---|---|---|---|---|---|---|",
+                  f"| {ts.trades} | {ts.hit_target} | {ts.hit_stop} | {ts.expired} | {ts.win_rate:.0%} | {be} | "
+                  f"{ts.avg_win_pct:+.1f}% | -{ts.avg_loss_pct:.1f}% | {ts.expectancy_pct:+.2f}% | "
+                  f"{'positive' if ts.net_positive else 'negative'} |"]
     lines += ["", "Outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(outcome_counts(done).items()))]
     lucky = [s for s in done if s.outcome == "right_for_wrong_reasons"]
     if lucky:
