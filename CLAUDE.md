@@ -13,6 +13,11 @@ confidence level. It does not trade.
   positions, balances or forecast history into tracked files, commit messages or issues.
   Store portfolio data as percentages, not dollar amounts. Run `scripts/install_hooks.sh` once per clone.
 
+## Data sources
+- Robinhood MCP: quotes, technical indicators, fundamentals, SEC filings, politician trades, your positions.
+- yfinance MCP (this repo, read-only): holders, insider trades, ETF holdings, analyst changes, news, earnings.
+  Cross-check prices against Robinhood when they disagree; Yahoo can lag.
+
 ## Before every forecast
 1. `python -m forecaster.cli validate`, then read every file in `private/context/`.
 2. Refresh `private/memory/portfolio_snapshot.json` from `get_portfolio` / `get_equity_positions`

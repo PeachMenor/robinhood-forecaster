@@ -33,7 +33,7 @@ own forecasts against what the market actually did.
 ## Setup
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install pyyaml pytest
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/python -m forecaster.cli init       # creates private/ from the templates
 .venv/bin/python -m forecaster.cli validate
 scripts/install_hooks.sh                      # privacy check before every commit and push
@@ -41,6 +41,32 @@ scripts/install_hooks.sh                      # privacy check before every commi
 ```
 
 Then connect the Robinhood MCP in Claude and open this folder; `CLAUDE.md` tells the agent what to do.
+
+## yfinance MCP server
+
+A read-only MCP server for Yahoo Finance data lives in `forecaster/yfinance_mcp/` (MCP Python SDK v2).
+Copy `.mcp.example.json` to `.mcp.json`, fill in the absolute path, and Claude Code picks it up
+for this folder. Run it by hand with `python -m forecaster.yfinance_mcp.server`.
+
+| Tool | Returns |
+|---|---|
+| `get_quote` | Price, day and 52-week range, moving averages, volume, market cap, beta, sector |
+| `get_stock_metrics` | Any Yahoo field by name, with suggestions for unknown names |
+| `get_price_history` | Adjusted OHLCV bars, up to 400 |
+| `get_fundamentals` | Valuation, growth, margins, balance sheet, dividends, ownership |
+| `get_analyst_view` | Price targets, consensus rating, recent upgrades and downgrades |
+| `get_holders` | Top 10 institutional and mutual-fund holders, with change since last filing |
+| `find_fund_positions` | Which of up to 60 stocks list a given fund among their top 10 holders |
+| `get_insider_trades` | Form 4 trades classed as buy, sell, award, exercise or gift; flags cluster buying |
+| `get_fund_holdings` | Top holdings and sector weights of an ETF or mutual fund (e.g. ARKK) |
+| `get_news` | Headlines and links from the last N days |
+| `get_earnings` | Next earnings date and estimates, recent EPS surprises |
+
+Yahoo shows only the 10 largest holders of each stock, so `find_fund_positions` finds a fund's large
+positions, not its whole portfolio. Full portfolios come from SEC 13F filings (Layer 2).
+Yahoo data is unofficial and can be delayed. Offline tests use fake tickers; `YF_LIVE=1 pytest`
+adds a live check. The tool set was inspired by
+[9nate-drake/mcp-yfinance](https://github.com/9nate-drake/mcp-yfinance); this is a separate implementation.
 
 ## Commands
 
