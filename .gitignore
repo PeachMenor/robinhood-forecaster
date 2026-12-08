@@ -1,0 +1,16 @@
+# Personal data: profile, positions, forecasts. Never commit.
+private/
+.env
+.env.*
+*.pem
+*.key
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# OS
+.DS_Store
