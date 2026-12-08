@@ -13,7 +13,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from . import market, sec13f
+from . import backtest, evidence, market, sec13f
 from .news import NewsStore
 
 app = MCPServer(
@@ -87,11 +87,46 @@ def collect_news(symbols: list[str], days: int = 14) -> dict:
 
 
 @tool(LOCAL_WRITE)
-def record_news(items: list[dict]) -> dict:
+def record_news(items: list[dict], searched_symbols: list[str] | None = None) -> dict:
     """Add headlines found by web search to the local news record. Each item: title, date (ISO),
     url, publisher, symbols (tickers it moves; empty = whole market), and optionally your own
-    sentiment (bullish|bearish|neutral), impact (low|medium|high) and why."""
-    return NewsStore().record(items, source="web_search")
+    sentiment (bullish|bearish|neutral), impact (low|medium|high) and why.
+    searched_symbols: tickers you searched for, even if you found nothing worth recording;
+    the evidence loop waits for this before it decides."""
+    st = NewsStore()
+    out = st.record(items, source="web_search") if items else {"added": 0, "updated": 0}
+    if searched_symbols:
+        st.mark_searched(searched_symbols)
+        out["searched"] = [s.upper() for s in searched_symbols]
+    return out
+
+
+@tool(LOCAL_WRITE)
+def evidence_loop(symbol: str, horizon: str) -> dict:
+    """Gather evidence for one ticker and horizon (short|medium|long) until the call can be
+    decided: trade, watch, pass, or needs_agent (web-search the listed queries, call
+    record_news with searched_symbols, then run this again). Returns the confidence, how it
+    was built, entry/target/stop levels and every round of the loop. Saves the dossier locally."""
+    from ..context.schema import load_profile
+    from ..memory.feedback import category_weights
+    from ..memory.forecast_log import ForecastLog
+    from ..cli import CONTEXT_DIR, FORECAST_LOG
+    p = load_profile(CONTEXT_DIR)
+    cw = category_weights(list(ForecastLog(FORECAST_LOG).state().values()))
+    return evidence.run(symbol, horizon, stop_pct=p.stop_loss_pct, category_weights=cw)
+
+
+@tool(READ)
+def model_status() -> dict:
+    """Results of the last eval loop: for each horizon whether 70%+ calls held up out of sample,
+    the trade bar, the win rates and the signal weights. Run `python -m forecaster.cli eval` to refresh."""
+    params = backtest.load_params()
+    if not params:
+        raise ValueError("No eval results yet: run  python -m forecaster.cli eval")
+    return {"created": params["created"], "stop_pct": params["stop_pct"],
+            "horizons": {h: {k: r[k] for k in ("met", "trade_threshold", "stage", "weights", "target_scale",
+                                                "stop_mode", "base_win_rate", "test_high_confidence", "test_buckets")
+                             if k in r} for h, r in params["horizons"].items()}}
 
 
 @tool(READ)

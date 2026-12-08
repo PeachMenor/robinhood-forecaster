@@ -28,10 +28,21 @@ confidence level. It does not trade.
 2. Refresh `private/memory/portfolio_snapshot.json` from `get_portfolio` / `get_equity_positions`
    (percent weights per ticker and sector, cash percent).
 3. Read the latest review in `private/memory/lessons.md` and use its reason-type weights.
-4. `market_overview` once per session: the regime (risk on or off) and which sectors and themes lead.
-5. For each ticker: `collect_news` for it and SPY, then web-search the last 14 days for what moved
-   it and `record_news` each story that matters, with your own sentiment, impact and why.
-   Then read `news_window`. Add `famous_moves` (13F) and `get_insider_trades` (Form 4).
+4. If `model_status` is missing or over 30 days old, run `python -m forecaster.cli eval` (the eval
+   loop: it tunes and backtests the model until 70%+ calls hold up out of sample, or reports
+   which horizons cannot reach it).
+5. `market_overview` once per session: the regime and which sectors and themes lead.
+
+## The evidence loop (run it; do not stop to ask the user)
+For each ticker and horizon, call `evidence_loop(symbol, horizon)` and act on `status`:
+- `needs_agent`: web-search every query listed, `record_news` each story that matters with your
+  own sentiment, impact and why, and pass `searched_symbols=[symbol]` (even if nothing was found).
+  Then call `evidence_loop` again. Repeat until the status is final.
+- `trade`: the call clears the tested bar; present it with entry, target, stop and the evidence.
+- `watch`: clears the bar on a horizon that failed its backtest; show it as a watch item only.
+- `pass` or `insufficient_data`: no trade; say why in one line.
+Cross-check the levels with Robinhood (`get_equity_quotes`, `preview_scan` pivots) before showing them.
+Only after every ticker has a final status do you report to the user.
 
 ## Every forecast
 - Classify by horizon (short < 4 weeks, medium 1-6 months, long 6+ months; see horizons.md).

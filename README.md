@@ -50,6 +50,26 @@ A second MCP server, `forecaster/knowledge/` (`python -m forecaster.knowledge.se
 | `collect_news` | Pulls Yahoo headlines into the local news record |
 | `record_news` | Adds headlines found by web search, with the agent's own reading |
 | `news_window` | The last 14 days of news, newest first, with a net tone per ticker |
+| `evidence_loop` | Gathers evidence for a ticker until the call is trade, watch or pass |
+| `model_status` | The last eval loop's results per horizon |
+
+#### The eval loop and the evidence loop
+
+`python -m forecaster.cli eval` is the **eval loop**. For about 60 stocks and ETFs and every week of up
+to 10 years, it computes the technical signals with data up to that day only, plans a long trade with
+the live entry, target and stop rules, and walks it forward. It searches signal weights, target
+distance and stop rule on the first 70% of history, calibrates the score into a win probability,
+and tests on the last 30%. A horizon passes only if the trades it rates at the bar (70%, or the
+average trade's win rate plus 3 points if higher) win that often out of sample, make money, and
+beat taking every trade. If a horizon fails, it adds more stocks, then more years, and tries again.
+Results go to `private/memory/model_params.json` and `eval_report.md`.
+
+`evidence_loop` (or `python -m forecaster.cli dossier NVDA short`) is the **evidence loop** for one
+ticker. It starts from the calibrated technical probability, gathers the regime, sector, earnings,
+fundamentals, analysts, insiders, 13F moves and news, and nudges the probability by each (small,
+bounded nudges that the feedback loop resizes as calls resolve). It keeps going until the call is
+a trade, a watch item or a pass; when only web-search news is missing it hands the agent the
+queries. Dossiers are saved to `private/knowledge/dossiers/`.
 
 13F filings come from SEC EDGAR, which asks for a contact address in the User-Agent. Put one in
 `private/.env` as `SEC_USER_AGENT="robinhood-forecaster <contact email>"` (a throwaway address is fine).
@@ -105,3 +125,5 @@ adds a live check. The tool set was inspired by
 | `python -m forecaster.cli validate` | Check your context files |
 | `python -m forecaster.cli due` | List open forecasts that need a price or reason check |
 | `python -m forecaster.cli review` | Recalibrate and append a review to `private/memory/lessons.md` |
+| `python -m forecaster.cli eval` | Run the eval loop (a few minutes) |
+| `python -m forecaster.cli dossier NVDA short` | Run the evidence loop for one ticker and horizon |

@@ -70,6 +70,7 @@ class Profile:
     priority: str
     horizons: dict[str, HorizonSpec] = field(default_factory=dict)
     stop_loss_pct: float = 20.0   # default stop distance from entry, percent
+    min_confidence_to_trade: float = 0.70   # a call becomes a trade only at or above this
 
     def horizon_for_days(self, days: int) -> str:
         for name, spec in self.horizons.items():
@@ -215,6 +216,7 @@ def load_profile(context_dir: Path | str) -> Profile:
         priority=_choice(p, "priority", ro.get("priority"), {"capital_preservation", "balanced", "max_growth"}),
         horizons=horizons,
         stop_loss_pct=_pct(p, "stop_loss_pct", rt.get("stop_loss_pct", 20), 0.5, 50),
+        min_confidence_to_trade=_pct(p, "min_confidence_to_trade", rt.get("min_confidence_to_trade", 0.70), 0.5, 0.95),
     )
     if profile.max_position_pct > profile.max_sector_pct:
         p.append("max_position_pct cannot be above max_sector_pct")

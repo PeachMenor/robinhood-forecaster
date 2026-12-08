@@ -4,6 +4,8 @@
   python -m forecaster.cli validate   check the private context files
   python -m forecaster.cli due        list open forecasts that need a price or reason check
   python -m forecaster.cli review     run the feedback loop and append it to lessons.md
+  python -m forecaster.cli eval       tune and backtest the model until 70%+ calls hold up (minutes)
+  python -m forecaster.cli dossier NVDA short   run the evidence loop for one ticker and horizon
 """
 from __future__ import annotations
 
@@ -68,6 +70,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"RESOLVE  {s.forecast.ticker} {s.forecast.horizon} ({s.forecast.id}) target {s.forecast.target_date}")
         for s in log.due_for_checkpoint(today):
             print(f"CHECK    {s.forecast.ticker} {s.forecast.horizon} ({s.forecast.id})")
+    elif cmd == "eval":
+        from .knowledge import backtest
+        p = load_profile(CONTEXT_DIR)
+        result = backtest.run(stop_pct=p.stop_loss_pct, target=p.min_confidence_to_trade)
+        backtest.save(result)
+        print(backtest.report_markdown(result))
+    elif cmd == "dossier":
+        import json
+        from .knowledge import evidence
+        from .memory.feedback import category_weights
+        if len(argv) < 3:
+            print("usage: python -m forecaster.cli dossier SYMBOL short|medium|long")
+            return 1
+        p = load_profile(CONTEXT_DIR)
+        cw = category_weights(list(ForecastLog(FORECAST_LOG).state().values()))
+        out = evidence.run(argv[1], argv[2], stop_pct=p.stop_loss_pct, category_weights=cw)
+        print(json.dumps(out, indent=1, default=str))
     elif cmd == "review":
         text = summary_markdown(list(ForecastLog(FORECAST_LOG).state().values()))
         with (MEMORY_DIR / "lessons.md").open("a") as f:

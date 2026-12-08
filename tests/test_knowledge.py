@@ -200,9 +200,9 @@ def test_collect_tags_market_news(tmp_path, monkeypatch):
 def test_server_tools():
     from forecaster.knowledge.server import app
     tools = {t.name: t for t in asyncio.run(app.list_tools())}
-    assert len(tools) == 9
+    assert len(tools) == 11
     writers = {n for n, t in tools.items() if not t.annotations.read_only_hint}
-    assert writers == {"collect_news", "record_news"}
+    assert writers == {"collect_news", "record_news", "evidence_loop"}
     assert not any(t.annotations.destructive_hint for t in tools.values())
     assert not any(w in n for n in tools for w in ("order", "buy", "sell", "place"))
 

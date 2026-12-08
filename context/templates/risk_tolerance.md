@@ -7,6 +7,7 @@ options_allowed: false
 margin_allowed: false
 min_confidence_to_show: 0.55        # hide forecasts below this calibrated confidence
 stop_loss_pct: 20                   # default stop loss, percent from entry; no call may use a wider one
+min_confidence_to_trade: 0.70       # the eval loop tunes and tests the model against this bar
 ---
 # Risk tolerance
 

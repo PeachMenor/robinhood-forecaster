@@ -123,6 +123,27 @@ class NewsStore:
                     f.write(json.dumps(it) + "\n")
         return {"added": added, "updated": updated, "total": len(existing)}
 
+    # ---- web-search bookkeeping: the evidence loop needs to know a search was done,
+    # even when it found nothing worth recording.
+    @property
+    def _searches_path(self) -> Path:
+        return self.path.with_name("news_searches.json")
+
+    def mark_searched(self, symbols: list[str]) -> None:
+        p = self._searches_path
+        done = json.loads(p.read_text()) if p.exists() else {}
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        for sym in symbols:
+            done[sym.strip().upper()] = now
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(done, indent=1))
+
+    def last_searched(self, symbol: str) -> datetime | None:
+        p = self._searches_path
+        if not p.exists():
+            return None
+        return _parse_date(json.loads(p.read_text()).get(symbol.strip().upper()))
+
     def collect(self, symbols: list[str], days: int = 14) -> dict:
         """Pull Yahoo headlines for each symbol (SPY counts as market news) into the store."""
         if len(symbols) > 40:
