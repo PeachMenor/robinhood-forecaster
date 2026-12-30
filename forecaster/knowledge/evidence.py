@@ -42,7 +42,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from . import backtest, market, sec13f, technicals as tech
+from . import backtest, candles, market, sec13f, technicals as tech
 from .news import NewsStore
 from ..yfinance_mcp import data
 
@@ -148,6 +148,8 @@ def ev_technicals(ctx: Context) -> Evidence:
         "sma200": round(float(last["sma200"]), 2), "atr14": round(float(last["atr14"]), 2),
         "macd_hist": round(float(last["macd_hist"]), 3),
         "resistances": [round(x, 2) for x in res[:4]], "supports": [round(x, 2) for x in sup[:4]],
+        "candles": {"last_3_days": candles.recent(df), "note": "context only: patterns did not improve "
+                    "the model out of sample, so they do not move the confidence"},
         "weekly_pivots": piv, "levels": levels})
 
 

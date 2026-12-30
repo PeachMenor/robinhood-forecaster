@@ -273,3 +273,20 @@ def test_bunched_trades_do_not_pass():
     s.days = np.sort(np.random.default_rng(5).choice(np.arange(730000, 734000, 7)[:24], len(s)))
     r = bt.evaluate_horizon(s, "short", trials=30)
     assert not r["met"] and "different weeks" in r["test_high_confidence"]["reason"]
+
+
+def test_a_lucky_pass_is_rejected(monkeypatch):
+    """A horizon that passes from one random start but not from the others has not passed."""
+    monkeypatch.setattr(bt, "stages", lambda stop: [{"name": "one", "symbols": ["X"], "period": "10y"}])
+    monkeypatch.setattr(bt, "TARGET_SCALES", [1.0])
+    monkeypatch.setattr(bt, "STOP_MODES", ["fixed"])
+    monkeypatch.setattr(bt, "build_samples", lambda *a: state_samples())
+    real = bt.evaluate_horizon
+
+    def lucky(s, h, trials=150, seed=7, target=0.7):
+        r = real(s, h, 20, seed, target)
+        r["met"] = r["test_high_confidence"]["met"] = seed == 7
+        return r
+    monkeypatch.setattr(bt, "evaluate_horizon", lucky)
+    r = bt.run(horizons=("short",), trials=20, log=lambda *a: None)["horizons"]["short"]
+    assert not r["met"] and r["restarts"]["passed"] == 1 and "luck" in r["test_high_confidence"]["reason"]

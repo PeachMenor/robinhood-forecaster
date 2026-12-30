@@ -13,6 +13,9 @@ Signals are scores from -1 (bearish) to +1 (bullish):
   vol_regime   the stock's 20-day volatility against its own 1-year median (calmer than usual = +)
   vix_trend    VIX against its 20-day average (fear rising = -)
 
+Candlestick patterns (candles.py) were tested as a ninth signal in December 2026 and did not
+improve the trades picked out of sample, so they are shown beside a call but not scored.
+
 Every sample also gets a market state, so the eval loop can check the model in each kind
 of market and calibrate for the one we are in now:
   uptrend / downtrend   SPY above or below its 200-day average

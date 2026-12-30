@@ -44,6 +44,11 @@ For each ticker and horizon, call `evidence_loop(symbol, horizon)` and act on `s
 - Always name the market state (`market_state.name`) and the stock's volatility against its norm
   next to a call: the same setup means less in a volatile downtrend.
 - `pass` or `insufficient_data`: no trade; say why in one line.
+Candlestick patterns (`candles` in the technicals evidence) are context only: name them, never raise
+the confidence for them. Record one as a `price_action` reason with a small weight so the feedback
+loop can judge it.
+For a blind forecast use `python -m forecaster.cli blind lock`, and never look up later prices before
+the lock exists. Never edit or replace a lock.
 Cross-check the levels with Robinhood (`get_equity_quotes`, `preview_scan` pivots) before showing them.
 Only after every ticker has a final status do you report to the user.
 

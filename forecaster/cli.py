@@ -4,6 +4,8 @@
   python -m forecaster.cli validate   check the private context files
   python -m forecaster.cli due        list open forecasts that need a price or reason check
   python -m forecaster.cli review     run the feedback loop and append it to lessons.md
+  python -m forecaster.cli candles SYMBOL     candlestick patterns now, and what followed them before
+  python -m forecaster.cli blind lock|reveal SYMBOL DATE   blind monthly-candle forecast, then the score
   python -m forecaster.cli eval       tune and backtest the model until 70%+ calls hold up (minutes)
   python -m forecaster.cli dossier NVDA short   run the evidence loop for one ticker and horizon
 """
@@ -73,9 +75,29 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "eval":
         from .knowledge import backtest
         p = load_profile(CONTEXT_DIR)
-        result = backtest.run(stop_pct=p.stop_loss_pct, target=p.min_confidence_to_trade)
+        result = backtest.run_parallel(stop_pct=p.stop_loss_pct, target=p.min_confidence_to_trade)
         backtest.save(result)
         print(backtest.report_markdown(result))
+    elif cmd == "candles":
+        from .knowledge import candles, technicals
+        if len(argv) < 2:
+            print("usage: python -m forecaster.cli candles SYMBOL")
+            return 1
+        df = technicals.load_bars(argv[1], "10y")
+        for r in candles.recent(df, 10):
+            print(f"{r['date']}  {r['pattern']} ({r['textbook']})")
+        print(f"\nWhat followed each pattern on {argv[1].upper()} over the next 10 days, 10 years "
+              "(edge against similar days; |t| under 3 is noise):")
+        for r in candles.study({argv[1]: df}):
+            print(f"  {r['pattern']:22} seen {r['seen']:4}  edge {r['edge_pct']}%  t {r['t']}")
+    elif cmd == "blind":
+        import json
+        from .knowledge import blind
+        if len(argv) < 4 or argv[1] not in ("lock", "reveal"):
+            print("usage: python -m forecaster.cli blind lock|reveal SYMBOL YYYY-MM-DD")
+            return 1
+        out = getattr(blind, argv[1])(argv[2].upper(), date.fromisoformat(argv[3]))
+        print(json.dumps(out, indent=1, default=float))
     elif cmd == "dossier":
         import json
         from .knowledge import evidence

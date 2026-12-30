@@ -20,7 +20,7 @@ The loop, per horizon:
   4. Test on the walk-forward periods: when it says 70-80%, does it win 70-80% of the time?
      Checked overall, in each market state, and in the most recent period (drift).
   5. Stop when the test confirms a 70%+ bucket with enough trades and a positive average
-     return, and the latest period still makes money. Otherwise widen the evidence (more
+     return, the latest period still makes money, and the pass repeats from other random starts. Otherwise widen the evidence (more
      stocks, then longer history) and repeat. Market states where the model failed, or
      never reached the bar out of sample, are marked so live calls there are watch items only.
      If every stage is exhausted, it says so: the honest answer is then that price data
@@ -53,6 +53,9 @@ MIN_PASS_WEEKS = 20       # a horizon passes only on trades spread over this man
 MIN_DRIFT_TRADES = 10     # a latest period losing money over this many trades is drift
 MIN_STATE_WEEKS = 8       # ... spread over at least this many different weeks: 40 stocks bought in
                           # the same crash week are one bet on one rebound, not 40 pieces of evidence
+TOP_SETS = 10             # the model averages the best weight sets of the search, not just the winner
+RESTARTS = 5              # the whole test is repeated from this many random starts ...
+MIN_RESTARTS_MET = 4      # ... and must pass in at least this many: one pass can be luck
 FOLDS = 4                 # walk-forward test periods
 TEST_SHARE = 0.5          # ... covering the second half of history
 STEP_BARS = 5             # one sample a week
@@ -293,14 +296,18 @@ def random_weights(rng: np.random.Generator) -> dict[str, float]:
 
 
 def _search(X: np.ndarray, ret: np.ndarray, trials: int, seed: int) -> tuple[float, dict]:
+    """Try weight sets and average the TOP_SETS best. The single best set of a random search is
+    mostly luck and changes with the seed; the average of the good ones is far steadier."""
     rng = np.random.default_rng(seed)
-    best = None
+    tried = []
     for i in range(trials):
         w = PRESETS[i] if i < len(PRESETS) else random_weights(rng)
-        score = _train_objective(raw_scores(X, w), ret)
-        if best is None or score > best[0]:
-            best = (score, w)
-    return best
+        v = np.array([w.get(k, 0.0) for k in tech.SIGNALS])
+        tried.append((_train_objective(raw_scores(X, w), ret), v / (np.abs(v).sum() or 1.0)))
+    tried.sort(key=lambda x: -x[0])
+    mean = np.mean([v for _, v in tried[:min(TOP_SETS, max(1, trials // 5))]], axis=0)
+    w = {k: round(float(v), 4) for k, v in zip(tech.SIGNALS, mean)}
+    return _train_objective(raw_scores(X, w), ret), w
 
 
 def _fit(X: np.ndarray, ret: np.ndarray, st: np.ndarray, weights: dict, target: float) -> dict:
@@ -452,6 +459,16 @@ def run(stop_pct: float = 20.0, horizons=("short", "medium", "long"), trials: in
                     r, s = cand, cand_s
             if r is None:
                 continue
+            if r["met"]:
+                again = [evaluate_horizon(s, h, trials, seed=7 + 1000 * k, target=target)["test_high_confidence"]
+                         for k in range(1, RESTARTS)]
+                passed = 1 + sum(c["met"] for c in again)
+                r["restarts"] = {"passed": passed, "of": RESTARTS, "win_rates": [
+                    c.get("win_rate") for c in [r["test_high_confidence"], *again]]}
+                if passed < MIN_RESTARTS_MET:
+                    r["met"] = r["test_high_confidence"]["met"] = False
+                    r["test_high_confidence"]["reason"] = (f"passed from only {passed} of {RESTARTS} random "
+                                                           "starts, so the pass was partly luck")
             r.update(stage=stage["name"], symbols=len(s.symbols), period=stage["period"],
                      skipped=s.skipped or None)
             chk = r["test_high_confidence"]
@@ -467,6 +484,27 @@ def run(stop_pct: float = 20.0, horizons=("short", "medium", "long"), trials: in
     out = {"created": date.today().isoformat(), "stop_pct": stop_pct, "target_confidence": target,
            "horizons": results}
     return out
+
+
+def _run_one(kw: dict) -> dict:
+    lines: list[str] = []
+    out = run(**kw, log=lines.append)
+    out["log"] = lines
+    return out
+
+
+def run_parallel(stop_pct: float = 20.0, target: float = TARGET_CONF, horizons=("short", "medium", "long"),
+                 trials: int = 150, log=print) -> dict:
+    """`run` with one process per horizon. Same results, sooner."""
+    from concurrent.futures import ProcessPoolExecutor
+    jobs = [{"stop_pct": stop_pct, "target": target, "horizons": (h,), "trials": trials} for h in horizons]
+    merged: dict = {}
+    with ProcessPoolExecutor(len(jobs)) as ex:
+        for out in ex.map(_run_one, jobs):
+            for line in out.pop("log"):
+                log(line)
+            merged = {**out, "horizons": {**merged.get("horizons", {}), **out["horizons"]}}
+    return merged
 
 
 def save(result: dict, params: Path = PARAMS_FILE, report: Path = REPORT_FILE) -> None:
@@ -487,6 +525,8 @@ def report_markdown(result: dict) -> str:
         lines += [f"### {h}: {'target met' if r['met'] else 'target not met'} ({r['stage']})", "",
                   f"- Trades: {r['train_trades']} train, {r['test_trades']} test; average long trade wins "
                   f"{r['base_win_rate']:.0%}, returns {r['base_avg_return_pct']:+.2f}%",
+                  *([f"- Repeated from {r['restarts']['of']} random starts: passed {r['restarts']['passed']}"]
+                    if r.get("restarts") else []),
                   f"- Highest calibrated confidence the model can give: {r['max_confidence_available']:.0%}",
                   f"- Trade bar: {r.get('trade_threshold', TARGET_CONF):.0%} calibrated confidence",
                   f"- Out of sample above the bar: {chk.get('trades', 0)} trades, win rate "

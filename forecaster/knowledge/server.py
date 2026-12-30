@@ -127,7 +127,7 @@ def model_status() -> dict:
     return {"created": params["created"], "stop_pct": params["stop_pct"],
             "horizons": {h: {k: r[k] for k in ("met", "trade_threshold", "stage", "weights", "target_scale",
                                                 "stop_mode", "base_win_rate", "test_high_confidence", "test_buckets",
-                                                "folds", "drift", "state_test")
+                                                "folds", "drift", "state_test", "restarts")
                              if k in r} | {"market_states": {n: {k: x[k] for k in ("trade_threshold", "status",
                                                                                      "out_of_sample")}
                                                  for n, x in (r.get("states") or {}).items()}}

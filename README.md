@@ -76,7 +76,24 @@ downtrend is what volatile downtrends delivered. A state where the walk-forward 
 (`blocked`), where they won no more often than every trade in that state (`no_edge`: the market
 did the work, not the model), or that has fewer than 15 trades over 8 different weeks at the bar
 (`untested`) produces watch items only.
+A single pass can be luck: the search starts from random signal weights. So the model averages the
+ten best weight sets instead of using the winner, and the whole test is repeated from five random
+starts. A horizon must pass at least four of them.
+
 Results go to `private/memory/model_params.json` and `eval_report.md`.
+
+#### Candlestick patterns and the blind test
+
+`forecaster/knowledge/candles.py` finds 20 patterns (hammer, hanging man, engulfing, harami, morning
+and evening star, three soldiers and crows, three mountains and rivers, and others).
+`python -m forecaster.cli candles SPY` lists the latest ones and what followed each in the past,
+compared with similar days without the pattern. As a ninth signal they did not improve the trades
+picked out of sample, so they are shown beside a call and do not move its confidence.
+
+`python -m forecaster.cli blind lock SPY 2026-05-31` predicts the next monthly candles from prices up
+to that date only, tuned on earlier months, and saves them with a fingerprint. `blind reveal` then
+fetches what happened and scores it against the plain average month and "no change". It refuses to
+run without a lock or if the lock was edited.
 
 `evidence_loop` (or `python -m forecaster.cli dossier NVDA short`) is the **evidence loop** for one
 ticker. It starts from the calibrated technical probability for today's market state, gathers the regime, sector, earnings,
