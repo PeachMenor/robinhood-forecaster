@@ -8,6 +8,10 @@
   python -m forecaster.cli blind lock|reveal SYMBOL DATE   blind monthly-candle forecast, then the score
   python -m forecaster.cli eval       tune and backtest the model until 70%+ calls hold up (minutes)
   python -m forecaster.cli dossier NVDA short   run the evidence loop for one ticker and horizon
+  python -m forecaster.cli forecast [NVDA AMD ...] [--log] [--quotes FILE]   calls, sizes and the risk mix
+  python -m forecaster.cli check      update open calls: stops, targets, expiries, reasons
+  python -m forecaster.cli options-test         would short-term calls and puts have made money?
+  python -m forecaster.cli patterns [SYMBOL]    the 2021 pattern map's test, or a stock's patterns now
 """
 from __future__ import annotations
 
@@ -50,6 +54,40 @@ def init(root: Path = PRIVATE) -> list[Path]:
             dest.write_text(seed)
             created.append(dest)
     return created
+
+
+def _forecast(args: list[str]) -> int:
+    import json
+    from .context.constraints import PortfolioState
+    from .forecast import engine, options_test
+    from .knowledge import backtest
+    quotes, names, i = None, [], 0
+    while i < len(args):
+        if args[i] == "--quotes":
+            quotes = json.loads(Path(args[i + 1]).read_text())
+            i += 1
+        elif not args[i].startswith("--"):
+            names.append(args[i])
+        i += 1
+    params = backtest.load_params()
+    if not params:
+        print("Run  python -m forecaster.cli eval  first", file=sys.stderr)
+        return 1
+    snap = json.loads((MEMORY_DIR / "portfolio_snapshot.json").read_text() or "{}")
+    held = PortfolioState(snap.get("position_pct", {}), snap.get("sector_pct", {}), snap.get("cash_pct", 0.0))
+    log = ForecastLog(FORECAST_LOG)
+    r = engine.run(load_profile(CONTEXT_DIR), params, options_test.load(), list(log.state().values()), held,
+                   names or None, quotes=quotes, log=lambda m: print(m, file=sys.stderr))
+    path = engine.save(r, PRIVATE / "reports")
+    if "--log" in args and r["searches"]:
+        print("Not logged: some calls still wait for a news search")
+    elif "--log" in args:
+        print(f"{len(engine.record(r, log))} calls logged")
+    print(engine.markdown(r))
+    for s, q in r["searches"].items():
+        print(f"SEARCH {s}: " + " | ".join(q))
+    print(f"Saved to {path.relative_to(ROOT)}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -109,6 +147,36 @@ def main(argv: list[str] | None = None) -> int:
         cw = category_weights(list(ForecastLog(FORECAST_LOG).state().values()))
         out = evidence.run(argv[1], argv[2], stop_pct=p.stop_loss_pct, category_weights=cw)
         print(json.dumps(out, indent=1, default=str))
+    elif cmd == "forecast":
+        return _forecast(argv[1:])
+    elif cmd == "check":
+        from .forecast import tracking
+        rows = tracking.check(ForecastLog(FORECAST_LOG))
+        for r in rows:
+            print("  ".join(f"{v}" for k, v in r.items() if k != "id") + (" %" if "return_pct" in r else ""))
+        print(f"{len(rows)} open calls checked")
+    elif cmd == "options-test":
+        from .forecast import options_test
+        result = options_test.run()
+        options_test.save(result)
+        for kind, r in result["kinds"].items():
+            for m, v in r["by_markup"].items():
+                print(f"{kind} at {m}x volatility: {r['trades']} trades, {v['avg_return_pct']:+}% each, won "
+                      f"{v['win_rate']:.0%}; buying it on every stock {v['every_stock_avg_pct']:+}%")
+            print(f"{kind}: {'PASSED' if r['passed'] else 'not passed'}")
+    elif cmd == "patterns":
+        import json
+        from .knowledge import pattern_study, patterns, technicals
+        if len(argv) > 1:
+            for r in patterns.recent(technicals.load_bars(argv[1].upper(), "2y")):
+                print(f"{r['date']}  {r['pattern']} ({r['type']}, {r['textbook']})")
+            return 0
+        for group in ("map", "new"):
+            f = pattern_study.DIR / f"result_{group}.json"
+            if f.exists():
+                r = json.loads(f.read_text())["map"]
+                print(f"{'100 mapped' if group == 'map' else '50 new'} stocks: {r['trades']} trades, {r['net_pct']:+}% each after "
+                      f"costs, similar stocks {r['peers_pct']:+}%, t {r['edge_t']}: {'PASSED' if r['passed'] else 'not passed'}")
     elif cmd == "review":
         text = summary_markdown(list(ForecastLog(FORECAST_LOG).state().values()))
         with (MEMORY_DIR / "lessons.md").open("a") as f:

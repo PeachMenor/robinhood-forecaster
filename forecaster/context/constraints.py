@@ -21,6 +21,8 @@ class TradeIdea:
     proposed_weight_pct: float = 0  # share of portfolio the idea would take
     uses_options: bool = False
     uses_margin: bool = False
+    is_hedge: bool = False
+    sells_options: bool = False
     entry_price: float | None = None
     target_price: float | None = None
     stop_loss_price: float | None = None
@@ -54,6 +56,17 @@ def check(idea: TradeIdea, profile: Profile, portfolio: PortfolioState | None = 
         out.append(Violation("excluded_sector", "block", f"{sector} is an excluded sector"))
     if idea.uses_options and not profile.options_allowed:
         out.append(Violation("options", "block", "options are not allowed in your profile"))
+    if idea.uses_options and not idea.is_hedge:
+        if profile.options_use != "short_term":
+            out.append(Violation("options_use", "block", "your profile allows options for hedging only"))
+        elif idea.horizon != "short":
+            out.append(Violation("options_use", "block", "options are for short-term calls; use the stock here"))
+        if idea.proposed_weight_pct > profile.max_option_premium_pct:
+            out.append(Violation("option_premium", "block", f"the premium is {idea.proposed_weight_pct:.1f}% of the "
+                                 f"portfolio; your cap is {profile.max_option_premium_pct:g}%"))
+    if idea.sells_options:
+        out.append(Violation("sells_options", "block", "only bought calls and puts are allowed: a sold option can "
+                             "lose more than it cost"))
     if idea.uses_margin and not profile.margin_allowed:
         out.append(Violation("margin", "block", "margin is not allowed in your profile"))
     if idea.horizon not in profile.horizons:
@@ -74,7 +87,11 @@ def check(idea: TradeIdea, profile: Profile, portfolio: PortfolioState | None = 
                                  f"{sector} would be {new_sector:.1f}% of the portfolio; your cap is {profile.max_sector_pct:g}%"))
         cash_after = portfolio.cash_pct - idea.proposed_weight_pct
         floor = profile.emergency_cash_pct + profile.cash_buffer_pct
-        if portfolio.cash_pct and cash_after < floor:
+        if cash_after < 0 and portfolio.cash_pct and not profile.margin_allowed:
+            out.append(Violation("needs_margin", "block",
+                                 f"cash is {portfolio.cash_pct:.0f}% of the portfolio, so this would be bought on margin, "
+                                 "which your profile does not allow"))
+        elif portfolio.cash_pct and cash_after < floor:
             out.append(Violation("cash_floor", "warn",
                                  f"cash would fall to {cash_after:.1f}%, below your {floor:g}% floor"))
 

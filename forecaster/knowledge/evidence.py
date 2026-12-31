@@ -42,7 +42,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from . import backtest, candles, market, sec13f, technicals as tech
+from . import backtest, market, patterns, sec13f, technicals as tech
 from .news import NewsStore
 from ..yfinance_mcp import data
 
@@ -148,8 +148,8 @@ def ev_technicals(ctx: Context) -> Evidence:
         "sma200": round(float(last["sma200"]), 2), "atr14": round(float(last["atr14"]), 2),
         "macd_hist": round(float(last["macd_hist"]), 3),
         "resistances": [round(x, 2) for x in res[:4]], "supports": [round(x, 2) for x in sup[:4]],
-        "candles": {"last_3_days": candles.recent(df), "note": "context only: patterns did not improve "
-                    "the model out of sample, so they do not move the confidence"},
+        "candles": {"last_3_days": patterns.recent(df), "note": "context only: a 2021 pattern map did no "
+                    "better than similar stocks on 2022-2026 prices, so patterns do not move the confidence"},
         "weekly_pivots": piv, "levels": levels})
 
 
@@ -426,8 +426,9 @@ def run(symbol: str, horizon: str, params: dict | None = None, stop_pct: float |
         elif failed:
             # transient failures get another go; after that, no call on missing evidence
             status = "retry" if rnd < MAX_ROUNDS else "insufficient_data"
-        elif needs_agent and _best_case(evidence, needs_agent, horizon, cw) < bar:
-            status = "pass"                                    # even glowing news could not lift it
+        elif needs_agent and ((best := _best_case(evidence, needs_agent, horizon, cw)) < bar
+                              or _expected_value(evidence, best) <= 0):
+            status = "pass"                                    # even glowing news could not make it worth taking
         elif needs_agent:
             status = "needs_agent"
         elif c >= bar and _expected_value(evidence, c) <= 0:

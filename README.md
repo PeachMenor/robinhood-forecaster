@@ -13,7 +13,7 @@ own forecasts against what the market actually did.
 |---|---|---|
 | 1. Context and memory | done | Investor profile split into seven files, hard limits, forecast log, feedback loop |
 | 2. Knowledge | done | Market map, 14-day news record, famous fund managers' full portfolios (13F) |
-| 3. Forecasting | planned | Scores per horizon, confidence, monitoring and backtests |
+| 3. Forecasting | done | Trade plans per horizon, a risk mix that shrinks when results are poor, a daily check of open calls |
 
 ### Layer 1
 
@@ -95,6 +95,23 @@ to that date only, tuned on earlier months, and saves them with a fingerprint. `
 fetches what happened and scores it against the plain average month and "no change". It refuses to
 run without a lock or if the lock was edited.
 
+#### The pattern test
+
+`forecaster/knowledge/patterns.py` finds 73 patterns: TA-Lib's 61 candlesticks and 12 chart shapes
+(head and shoulders, triangles, double tops and others, using the published rules of Lo, Mamaysky and
+Wang). `pattern_study.py` learned what each one was worth on 100 S&P 500 stocks from 2021 prices only,
+locked that map with a fingerprint, traded it on the same stocks from 2022 to 2026, then on 50 stocks it
+had never seen. "Edge" is the return per trade minus that of similar stocks on the same day.
+
+| Run, 2022-2026 | Trades | Edge per trade | t | Good years |
+|---|---|---|---|---|
+| The 100 mapped stocks | 31,909 | -0.012% | -0.15 | 1 of 5 |
+| 50 new stocks | 15,938 | -0.042% | -1.07 | 0 of 5 |
+
+It failed: the rule was an edge with t of 2 or more and at least 3 good years. The textbook meanings
+failed too. Patterns are therefore shown as context and never change a confidence. Yahoo has no prices
+for delisted stocks, so these results lean optimistic.
+
 `evidence_loop` (or `python -m forecaster.cli dossier NVDA short`) is the **evidence loop** for one
 ticker. It starts from the calibrated technical probability for today's market state, gathers the regime, sector, earnings,
 fundamentals, analysts, insiders, 13F moves and news, and nudges the probability by each (small,
@@ -109,6 +126,33 @@ later, so they are weeks old; `stale` marks a manager whose latest filing is ove
 The tracked managers are listed in `private/knowledge_settings.yaml` (defaults in `sec13f.py`).
 The news record lives in `private/knowledge/news.jsonl`. Insider trades (Form 4) come from the
 yfinance server's `get_insider_trades`.
+
+### Layer 3
+
+`python -m forecaster.cli forecast` runs the evidence loop on the stocks in your profile's themes and turns the results
+into sized trade plans, saved to `private/reports/`. The code is in `forecaster/forecast/`.
+
+- **Short term** (under 4 weeks): bought calls and puts only, about 35 days to expiry, held 10 trading
+  days. Nothing is ever sold short or written.
+- **Medium and long term**: stocks, with an entry, a target from technical levels and a stop.
+
+**The risk mix cuts itself.** Each horizon starts from the share of the portfolio your profile gives
+it. That share shrinks, down to zero, when the horizon's test results, its live record or the
+portfolio's drawdown are poor. Position, sector, speculative and margin limits are applied after that.
+
+**Options are paper only for now.** `python -m forecaster.cli options-test` walks the option rule
+through 14,707 past setups with estimated option prices:
+
+| | Trades | Average return | Won | Compared with |
+|---|---|---|---|---|
+| Calls | 713 | +3.6% | 38% | +4.0% for a call on every stock |
+| Puts | 775 | -15.6% | 31% | |
+
+Neither passed, so they are logged and scored on paper with no money behind them.
+
+`python -m forecaster.cli check` reads the prices since the last check for every open call and
+closes any that touched a stop or target. It rechecks the reasons daily for short calls, weekly for
+medium and monthly for long. Run it every trading day.
 
 ## Setup
 
@@ -158,3 +202,7 @@ adds a live check. The tool set was inspired by
 | `python -m forecaster.cli review` | Recalibrate and append a review to `private/memory/lessons.md` |
 | `python -m forecaster.cli eval` | Run the eval loop (a few minutes) |
 | `python -m forecaster.cli dossier NVDA short` | Run the evidence loop for one ticker and horizon |
+| `python -m forecaster.cli forecast [SYMBOLS] [--quotes FILE] [--log]` | Build the report; `--log` records the calls |
+| `python -m forecaster.cli check` | Check every open call against its stop and target |
+| `python -m forecaster.cli options-test` | Test the calls and puts rule on past prices |
+| `python -m forecaster.cli patterns NVDA` | Show the patterns on a stock's latest bars |

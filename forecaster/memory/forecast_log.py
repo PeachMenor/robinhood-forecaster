@@ -24,6 +24,7 @@ from pathlib import Path
 DIRECTIONS = {"up", "down", "flat"}
 REASON_CATEGORIES = {"technical", "price_action", "fundamental", "news", "smart_money", "macro"}
 EXIT_REASONS = {"hit_target", "hit_stop", "expired"}
+INSTRUMENTS = {"stock", "call", "put"}
 EFFECTS = {"bullish", "bearish", "neutral"}
 VERDICTS = {"confirmed", "contradicted", "unclear"}
 
@@ -60,6 +61,10 @@ class Forecast:
     entry_price: float | None = None      # price the trade is opened at
     target_price: float | None = None     # take-profit level from technical analysis
     stop_loss_price: float | None = None  # exit if the trade goes this far against you
+    mode: str = "trade"                   # trade | paper (tracked with no money until it proves itself)
+    instrument: str = "stock"             # stock | call | put
+    size_pct: float = 0.0                 # share of the portfolio (for an option: its premium)
+    option: dict | None = None            # strike, expiry, premium, iv for a call or put
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
     @property
@@ -177,6 +182,14 @@ def trade_return(fc: Forecast, exit_price: float) -> float | None:
     return r if fc.direction == "up" else -r
 
 
+def option_return(fc: Forecast, stock_price: float, on: date, option_price: float | None = None) -> float:
+    """Return on the premium. Without a real exit quote the option is valued from the stock price."""
+    from ..forecast import options
+    if option_price is None:
+        option_price = options.value_at(fc.option, stock_price, on) * (1 - options.SPREAD_PCT / 200)
+    return max(-100.0, pct_change(fc.option["premium"], option_price))
+
+
 def touched_level(fc: Forecast, low: float, high: float) -> tuple[str, float] | None:
     """Did the price range [low, high] reach the stop or the target? The stop is checked first:
     when one bar touches both we cannot tell the order, so assume the worse outcome."""
@@ -243,6 +256,15 @@ class ForecastLog:
                 problems.append(f"reason category {r.category!r}")
             if r.expected_effect not in EFFECTS:
                 problems.append(f"reason effect {r.expected_effect!r}")
+        if fc.mode not in {"trade", "paper"}:
+            problems.append(f"mode {fc.mode!r}")
+        if fc.instrument not in INSTRUMENTS:
+            problems.append(f"instrument {fc.instrument!r}")
+        elif fc.instrument != "stock":
+            if not fc.option or not {"kind", "strike", "expiry", "premium", "iv"} <= set(fc.option):
+                problems.append("a call or put needs its strike, expiry, premium and iv")
+            if fc.direction != {"call": "up", "put": "down"}[fc.instrument]:
+                problems.append("a call is for an up move and a put for a down move")
         if fc.id in self.state():
             problems.append(f"duplicate forecast id {fc.id}")
         if problems:
@@ -284,12 +306,13 @@ class ForecastLog:
         self._append("reason_check", {"forecast_id": forecast_id, "reason_id": reason_id,
                                       "on": on, "verdict": verdict, "evidence": evidence})
 
-    def resolve(self, forecast_id: str, on: date, price: float, exit_reason: str = "expired") -> ForecastState:
+    def resolve(self, forecast_id: str, on: date, price: float, exit_reason: str = "expired",
+                option_price: float | None = None) -> ForecastState:
         if exit_reason not in EXIT_REASONS:
             raise ValueError(f"exit_reason must be one of {sorted(EXIT_REASONS)}")
         self._require_open(forecast_id)
         self._append("resolved", {"forecast_id": forecast_id, "on": on, "price": price,
-                                  "exit_reason": exit_reason})
+                                  "exit_reason": exit_reason, "option_price": option_price})
         return self.state()[forecast_id]
 
     # ---- reading -------------------------------------------------------
@@ -323,7 +346,8 @@ class ForecastLog:
                 st.direction_hit = direction_hit(fc.direction, fc.horizon, st.realized_return_pct)
                 st.in_range = fc.move_low_pct <= st.realized_return_pct <= fc.move_high_pct
                 st.exit_reason = ev.get("exit_reason", "expired")
-                st.trade_return_pct = trade_return(fc, ev["price"])
+                st.trade_return_pct = (trade_return(fc, ev["price"]) if fc.instrument == "stock" else
+                                       option_return(fc, ev["price"], st.resolved_on, ev.get("option_price")))
         return states
 
     def open_forecasts(self) -> list[ForecastState]:

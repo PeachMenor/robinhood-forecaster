@@ -70,6 +70,8 @@ class Profile:
     priority: str
     horizons: dict[str, HorizonSpec] = field(default_factory=dict)
     stop_loss_pct: float = 20.0   # default stop distance from entry, percent
+    options_use: str = "hedging"      # hedging | short_term (short calls may buy calls or puts)
+    max_option_premium_pct: float = 2.0   # most of the portfolio one option trade may cost
     min_confidence_to_trade: float = 0.70   # a call becomes a trade only at or above this
 
     def horizon_for_days(self, days: int) -> str:
@@ -216,6 +218,8 @@ def load_profile(context_dir: Path | str) -> Profile:
         priority=_choice(p, "priority", ro.get("priority"), {"capital_preservation", "balanced", "max_growth"}),
         horizons=horizons,
         stop_loss_pct=_pct(p, "stop_loss_pct", rt.get("stop_loss_pct", 20), 0.5, 50),
+        options_use=_choice(p, "options_use", rt.get("options_use", "hedging"), {"hedging", "short_term"}),
+        max_option_premium_pct=_pct(p, "max_option_premium_pct", rt.get("max_option_premium_pct", 2), 0, 25),
         min_confidence_to_trade=_pct(p, "min_confidence_to_trade", rt.get("min_confidence_to_trade", 0.70), 0.5, 0.95),
     )
     if profile.max_position_pct > profile.max_sector_pct:

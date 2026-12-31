@@ -44,9 +44,9 @@ For each ticker and horizon, call `evidence_loop(symbol, horizon)` and act on `s
 - Always name the market state (`market_state.name`) and the stock's volatility against its norm
   next to a call: the same setup means less in a volatile downtrend.
 - `pass` or `insufficient_data`: no trade; say why in one line.
-Candlestick patterns (`candles` in the technicals evidence) are context only: name them, never raise
-the confidence for them. Record one as a `price_action` reason with a small weight so the feedback
-loop can judge it.
+Candlestick and chart patterns are context only: they failed the 2022-2026 test on 150 stocks. Name
+them, never raise the confidence for them. Never edit or re-lock `private/knowledge/patterns/map_2021.json`,
+and never rerun the 50-stock validation.
 For a blind forecast use `python -m forecaster.cli blind lock`, and never look up later prices before
 the lock exists. Never edit or replace a lock.
 Cross-check the levels with Robinhood (`get_equity_quotes`, `preview_scan` pivots) before showing them.
@@ -74,7 +74,19 @@ Only after every ticker has a final status do you report to the user.
 - The user places every order. Only if asked, preview the bracket with `review_advanced_order`
   (take-profit at the target, stop at the stop); never call `place_*`.
 
+## Running a forecast (Layer 3)
+1. `python -m forecaster.cli forecast`. Web-search every SEARCH line and `record_news` as above.
+2. For each short-term call or put, get the real contract from Robinhood (`get_option_chains`,
+   `get_option_instruments`, `get_option_quotes`) and write `{SYMBOL: {kind, strike, expiry, bid, ask}}`
+   to a JSON file outside the repo.
+3. `python -m forecaster.cli forecast --quotes FILE --log`. It refuses to log while a search is open.
+- Short term = bought calls and puts only. Medium and long term = stocks. Never sell or write options.
+- Options stay on paper until `options-test` passes; say so beside each one. Rerun it monthly.
+- Never raise a horizon's share above what the risk mix allows. Say why a share was cut.
+- Show calls marked unfunded or out of room as exactly that, never as trades to place.
+
 ## Feedback loop (run at the start of each session)
+0. `python -m forecaster.cli check` every trading day: it closes calls that touched a stop or target.
 1. `python -m forecaster.cli due` lists forecasts needing a check.
 2. For each CHECK: fetch the price, `add_checkpoint`, then for each reason look at what the
    market and news actually did and record `check_reason(... confirmed | contradicted | unclear, evidence)`.

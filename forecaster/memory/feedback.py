@@ -197,10 +197,21 @@ class TradeStats:
         return self.total_return_pct > 0
 
 
-def trade_stats(states: list[ForecastState]) -> TradeStats | None:
-    """Results of closed up/down calls that carried entry, target and stop prices."""
+def portfolio_drawdown(states: list[ForecastState]) -> float:
+    """How far the closed calls, at the sizes given, sit below their best point (percent of portfolio)."""
+    total = best = 0.0
+    for s in sorted((s for s in states if not s.is_open and s.forecast.mode == "trade"
+                     and s.trade_return_pct is not None), key=lambda s: s.resolved_on):
+        total += s.forecast.size_pct * s.trade_return_pct / 100
+        best = max(best, total)
+    return best - total
+
+
+def trade_stats(states: list[ForecastState], mode: str | None = "trade") -> TradeStats | None:
+    """Results of closed up/down calls that carried entry, target and stop prices. Paper calls
+    are counted apart: no money was behind them. mode=None counts both."""
     rets = [(s.exit_reason, s.trade_return_pct) for s in states
-            if not s.is_open and s.trade_return_pct is not None]
+            if not s.is_open and s.trade_return_pct is not None and mode in (None, s.forecast.mode)]
     if not rets:
         return None
     wins = [r for _, r in rets if r > 0]
@@ -253,6 +264,10 @@ def summary_markdown(states: list[ForecastState], today: date | None = None) -> 
                   f"| {ts.trades} | {ts.hit_target} | {ts.hit_stop} | {ts.expired} | {ts.win_rate:.0%} | {be} | "
                   f"{ts.avg_win_pct:+.1f}% | -{ts.avg_loss_pct:.1f}% | {ts.expectancy_pct:+.2f}% | "
                   f"{'positive' if ts.net_positive else 'negative'} |"]
+    paper = trade_stats(done, "paper")
+    if paper:
+        lines += ["", f"Paper calls (no money): {paper.trades} closed, {paper.win_rate:.0%} won, "
+                      f"{paper.expectancy_pct:+.1f}% each on average."]
     lines += ["", "Outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(outcome_counts(done).items()))]
     lucky = [s for s in done if s.outcome == "right_for_wrong_reasons"]
     if lucky:
