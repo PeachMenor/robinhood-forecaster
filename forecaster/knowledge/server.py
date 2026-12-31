@@ -109,10 +109,11 @@ def evidence_loop(symbol: str, horizon: str) -> dict:
     was built, entry/target/stop levels and every round of the loop. Saves the dossier locally."""
     from ..context.schema import load_profile
     from ..memory.feedback import category_weights
+    from ..training.model import source_multipliers
     from ..memory.forecast_log import ForecastLog
     from ..cli import CONTEXT_DIR, FORECAST_LOG
     p = load_profile(CONTEXT_DIR)
-    cw = category_weights(list(ForecastLog(FORECAST_LOG).state().values()))
+    cw = {**category_weights(list(ForecastLog(FORECAST_LOG).state().values())), **source_multipliers(horizon)}
     return evidence.run(symbol, horizon, stop_pct=p.stop_loss_pct, category_weights=cw)
 
 

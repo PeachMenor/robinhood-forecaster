@@ -11,6 +11,7 @@ from ..context.schema import Profile
 from ..knowledge import backtest, evidence, market, technicals as tech
 from ..memory.feedback import Calibrator, category_weights
 from ..memory.forecast_log import Forecast, ForecastLog, Reason
+from ..training.model import source_multipliers
 from . import blend, options, options_test
 
 FOOTER = "Model forecast, not financial advice."
@@ -61,7 +62,8 @@ def _reasons(ev: dict) -> list[dict]:
 
 def stock_call(symbol: str, horizon: str, params: dict, profile: Profile, cw: dict, cal: Calibrator,
                run=evidence.run) -> dict:
-    d = run(symbol, horizon, params=params, stop_pct=profile.stop_loss_pct, category_weights=cw)
+    d = run(symbol, horizon, params=params, stop_pct=profile.stop_loss_pct,
+            category_weights={**cw, **source_multipliers(horizon)})
     base = {"symbol": symbol, "horizon": horizon, "instrument": "stock", "direction": "up", "status": d["status"],
             "note": d["note"]}
     ev = d["evidence"]

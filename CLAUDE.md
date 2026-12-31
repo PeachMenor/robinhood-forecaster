@@ -52,6 +52,21 @@ the lock exists. Never edit or replace a lock.
 Cross-check the levels with Robinhood (`get_equity_quotes`, `preview_scan` pivots) before showing them.
 Only after every ticker has a final status do you report to the user.
 
+## Training loop and Layer 4
+Every trading day, all practice, nothing traded. Files live in `private/training/`.
+- Morning (6:00 Pacific): web-search the market-moving news, `record_news` each story that matters with
+  the tickers it touches, then `python -m forecaster.cli train morning`. It picks 100 stocks and locks
+  forecasts for 1d, 3d, 1w, 1m, 3m before the 6:30 open. Late forecasts do not count: never edit,
+  backdate or re-lock a day, and never use `--practice` output as a result.
+- Evening (13:30 Pacific): `python -m forecaster.cli train evening` scores what is due and, once a trading
+  week has ended, tries new weights. For each `WHY` line look up what happened and record it with
+  `train why DATE SYMBOL LENGTH news|earnings|market|sector|no_clear_reason "TEXT"`.
+- A new model version is adopted only if it does better on live forecasts it has not seen. Do not lower
+  that bar, and do not retune the head start on its judging years (2023-2026).
+- Report accuracy next to always guessing "up". Head-start results never count toward the goal.
+- `train open` only when the user says in chat that Layer 4 should open; then `python -m forecaster.cli
+  final` gives the real forecasts, under every rule in this file. Training goes on after that.
+
 ## Every forecast
 - Classify by horizon (short < 4 weeks, medium 1-6 months, long 6+ months; see horizons.md).
 - Record it with `ForecastLog.add_forecast`, with one `Reason` per driver (category, claim,

@@ -341,7 +341,9 @@ def confidence(evidence: dict[str, Evidence], horizon: str, category_weights: di
     for name, ev in evidence.items():
         if name == "technicals" or ev.status != "ok" or ev.score is None:
             continue
-        nudge = BETA * category_weights.get(ev.category, 1.0) * max(-1.0, min(1.0, ev.score))
+        # weighted by its kind (trade reviews) and by its own record in the training loop
+        trust = category_weights.get(ev.category, 1.0) * category_weights.get(name, 1.0)
+        nudge = BETA * trust * max(-1.0, min(1.0, ev.score))
         total += nudge
         parts[name] = round(nudge, 3)
     capped = max(-TOTAL_NUDGE_CAP, min(TOTAL_NUDGE_CAP, total))

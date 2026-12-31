@@ -14,6 +14,8 @@ own forecasts against what the market actually did.
 | 1. Context and memory | done | Investor profile split into seven files, hard limits, forecast log, feedback loop |
 | 2. Knowledge | done | Market map, 14-day news record, famous fund managers' full portfolios (13F) |
 | 3. Forecasting | done | Trade plans per horizon, a risk mix that shrinks when results are poor, a daily check of open calls |
+| Training loop | running | 100 stocks forecast every trading morning through Layers 1-3, scored when due, lessons fed back |
+| 4. Final forecasts | built, closed | Real forecasts from the three trained layers, once the user opens it |
 
 ### Layer 1
 
@@ -154,6 +156,43 @@ Neither passed, so they are logged and scored on paper with no money behind them
 closes any that touched a stop or target. It rechecks the reasons daily for short calls, weekly for
 medium and monthly for long. Run it every trading day.
 
+### The training loop
+
+Code in `forecaster/training/`, results in `private/training/`.
+
+- **Morning** (`train morning`): picks 100 stocks, 50 in the news and 50 rotating through the S&P 500, and forecasts
+  each at 1 day, 3 days, 1 week, 1 month and 3 months. Each forecast is up or down with a confidence and an expected
+  move. The day is saved with a fingerprint before the 9:30 ET open. A late run is refused.
+- **Evening** (`train evening`): scores what has come due, from the open of the forecast day to the close of its last
+  day, and prints the scoreboard: the 10 most confident calls of each day next to always guessing "up".
+- **Weekly**: tries refitted price signals and refitted evidence weights for each length. A change is adopted only if it
+  does better on live forecasts it has not seen, over at least 5 separate periods with t of 2 or more. In a test on 60
+  sets of pure noise, none got through when the weights were already right. Long lengths learn slowly for this reason:
+  weights for 1 month can first change after many months, and those for 3 months after more than a year.
+- **Back into the layers**: Layer 1's `lessons.md` gets what worked, what misled and why the worst calls failed;
+  Layer 2's evidence loop scales each source by the weight that survived; Layer 3 uses both.
+
+`train headstart` made the first model by replaying 200 stocks from 2016. Settings and the confidence scale came from
+2019-2022; 2023-2026 judged them:
+
+| Length | Most confident tenth right | They said | Always guessing up |
+|---|---|---|---|
+| 1 day | 51.2% | 51.1% | 51.1% |
+| 3 days | 52.7% | 53.5% | 52.7% |
+| 1 week | 53.6% | 54.8% | 53.7% |
+| 1 month | 55.2% | 58.1% | 55.8% |
+| 3 months | 59.2% | 60.5% | 60.2% |
+
+So price signals alone do not beat guessing "up". Any edge has to come from the news and other evidence, which only
+live mornings can test. Yahoo has no delisted stocks, so these numbers lean optimistic.
+
+### Layer 4
+
+`python -m forecaster.cli final` takes the stocks the trained model is surest about that morning, runs them through the
+evidence loop and Layer 3's entry, target, stop and sizing, and keeps the calls where the trained model agrees. It is
+closed until the user runs `train open`, which shows what each length still misses (suggested bar: 75% of the most
+confident calls right, better than always "up", profitable after costs, 60 days). Training goes on after that.
+
 ## Setup
 
 ```bash
@@ -203,6 +242,8 @@ adds a live check. The tool set was inspired by
 | `python -m forecaster.cli eval` | Run the eval loop (a few minutes) |
 | `python -m forecaster.cli dossier NVDA short` | Run the evidence loop for one ticker and horizon |
 | `python -m forecaster.cli forecast [SYMBOLS] [--quotes FILE] [--log]` | Build the report; `--log` records the calls |
+| `python -m forecaster.cli train headstart\|morning\|evening\|score\|why\|open\|close` | The training loop |
+| `python -m forecaster.cli final [--quotes FILE] [--log]` | Layer 4's real forecasts, once open |
 | `python -m forecaster.cli check` | Check every open call against its stop and target |
 | `python -m forecaster.cli options-test` | Test the calls and puts rule on past prices |
 | `python -m forecaster.cli patterns NVDA` | Show the patterns on a stock's latest bars |

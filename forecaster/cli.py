@@ -1,4 +1,4 @@
-"""Command line for the context and memory layer.
+"""Command line for every layer.
 
   python -m forecaster.cli init       copy templates into private/ (never overwrites)
   python -m forecaster.cli validate   check the private context files
@@ -12,6 +12,13 @@
   python -m forecaster.cli check      update open calls: stops, targets, expiries, reasons
   python -m forecaster.cli options-test         would short-term calls and puts have made money?
   python -m forecaster.cli patterns [SYMBOL]    the 2021 pattern map's test, or a stock's patterns now
+  python -m forecaster.cli train headstart      replay past prices once and make the first model
+  python -m forecaster.cli train morning [--practice]   lock today's 100 forecasts before the open
+  python -m forecaster.cli train evening        score what is due; learn once a trading week has ended
+  python -m forecaster.cli train score          the scoreboard
+  python -m forecaster.cli train why DATE SYMBOL LENGTH CAUSE "TEXT"   why a confident call was wrong
+  python -m forecaster.cli train open|close     open or close Layer 4 (only when the user says so)
+  python -m forecaster.cli final [--log] [--quotes FILE]   Layer 4: real forecasts, once it is open
 """
 from __future__ import annotations
 
@@ -56,10 +63,10 @@ def init(root: Path = PRIVATE) -> list[Path]:
     return created
 
 
-def _forecast(args: list[str]) -> int:
+def _forecast(args: list[str], layer4: bool = False) -> int:
     import json
     from .context.constraints import PortfolioState
-    from .forecast import engine, options_test
+    from .forecast import engine, final, options_test
     from .knowledge import backtest
     quotes, names, i = None, [], 0
     while i < len(args):
@@ -76,9 +83,17 @@ def _forecast(args: list[str]) -> int:
     snap = json.loads((MEMORY_DIR / "portfolio_snapshot.json").read_text() or "{}")
     held = PortfolioState(snap.get("position_pct", {}), snap.get("sector_pct", {}), snap.get("cash_pct", 0.0))
     log = ForecastLog(FORECAST_LOG)
-    r = engine.run(load_profile(CONTEXT_DIR), params, options_test.load(), list(log.state().values()), held,
-                   names or None, quotes=quotes, log=lambda m: print(m, file=sys.stderr))
-    path = engine.save(r, PRIVATE / "reports")
+    given = (load_profile(CONTEXT_DIR), params, options_test.load(), list(log.state().values()), held)
+    say = lambda m: print(m, file=sys.stderr)
+    if layer4:
+        try:
+            r = final.run(*given, quotes=quotes, log=say)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 1
+    else:
+        r = engine.run(*given, names or None, quotes=quotes, log=say)
+    path = engine.save(r, PRIVATE / "reports" / ("layer4" if layer4 else ""))
     if "--log" in args and r["searches"]:
         print("Not logged: some calls still wait for a news search")
     elif "--log" in args:
@@ -87,6 +102,66 @@ def _forecast(args: list[str]) -> int:
     for s, q in r["searches"].items():
         print(f"SEARCH {s}: " + " | ".join(q))
     print(f"Saved to {path.relative_to(ROOT)}")
+    return 0
+
+
+def _scoreboard() -> str:
+    import json
+    from .training import DIR, daily, headstart, model, scoreboard
+    replay = json.loads(headstart.RESULT.read_text()) if headstart.RESULT.exists() else None
+    text = scoreboard.markdown(daily.results(), date.today().isoformat(), replay, model.load())
+    DIR.mkdir(parents=True, exist_ok=True)
+    (DIR / "scoreboard.md").write_text(text)
+    return text
+
+
+def _train(args: list[str]) -> int:
+    from .forecast import final
+    from .training import daily, headstart, learn, model, picker, scoreboard
+    cmd = args[0] if args else ""
+    if cmd == "headstart":
+        if model.load():
+            print("There is already a model, and it may hold live lessons: not replacing it")
+            return 1
+        rows = headstart.build(headstart.sample_stocks(picker.sp500(date.today())))
+        first, result = headstart.run(rows)
+        model.save(first)
+        headstart.save_result(result)
+        print(_scoreboard())
+    elif cmd == "morning":
+        day = daily.morning(practice="--practice" in args, excluded=load_profile(CONTEXT_DIR).excluded_tickers)
+        for k in day["rows"][0]["f"] if day else ():
+            best = sorted((r for r in day["rows"] if r["f"][k]["top"]), key=lambda r: -r["f"][k]["confidence"])
+            print(f"{k}: " + ", ".join(f"{r['symbol']} {r['f'][k]['call']} {r['f'][k]['confidence']:.0%}" for r in best))
+    elif cmd == "evening":
+        scored = daily.evening()
+        learn.weekly()
+        rows = daily.results()
+        print(_scoreboard())
+        done = {(s["date"], s["length"]) for s in scored}
+        if done:
+            new = rows[[(d, k) in done for d, k in zip(rows["day"], rows["length"])]]
+            for m in scoreboard.misses(new):
+                print(f"WHY {m['date']} {m['symbol']} {m['length']}: said {m['said']} ({m['confidence']:.0%}), moved {m['return_pct']:+}%")
+    elif cmd == "score":
+        print(_scoreboard())
+    elif cmd == "why" and len(args) == 6:
+        try:
+            scoreboard.add_why(*args[1:])
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 1
+        print("noted")
+    elif cmd == "open":
+        for k, miss in final.open_gate(date.today()).items():
+            print(f"{k}: {'; '.join(miss) or 'meets every part of the bar'}")
+        print("Layer 4 is open. Training goes on.")
+    elif cmd == "close":
+        final.close_gate()
+        print("Layer 4 is closed.")
+    else:
+        print(__doc__)
+        return 1
     return 0
 
 
@@ -144,11 +219,16 @@ def main(argv: list[str] | None = None) -> int:
             print("usage: python -m forecaster.cli dossier SYMBOL short|medium|long")
             return 1
         p = load_profile(CONTEXT_DIR)
-        cw = category_weights(list(ForecastLog(FORECAST_LOG).state().values()))
+        from .training.model import source_multipliers
+        cw = {**category_weights(list(ForecastLog(FORECAST_LOG).state().values())), **source_multipliers(argv[2])}
         out = evidence.run(argv[1], argv[2], stop_pct=p.stop_loss_pct, category_weights=cw)
         print(json.dumps(out, indent=1, default=str))
     elif cmd == "forecast":
         return _forecast(argv[1:])
+    elif cmd == "final":
+        return _forecast(argv[1:], layer4=True)
+    elif cmd == "train":
+        return _train(argv[1:])
     elif cmd == "check":
         from .forecast import tracking
         rows = tracking.check(ForecastLog(FORECAST_LOG))
